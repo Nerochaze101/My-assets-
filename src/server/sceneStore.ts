@@ -6,13 +6,13 @@
 import fs from 'fs';
 import path from 'path';
 import { EventEmitter } from 'events';
-import {
+import type {
   SceneSpec,
   RenderJob,
   MCPAppPreviewResource,
   SceneControlState,
-} from '../types/scene';
-import { DEFAULT_SCENES } from './defaultScenes';
+} from '../types/scene.ts';
+import { DEFAULT_SCENES } from './defaultScenes.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
 const SCENES_FILE = path.join(DATA_DIR, 'scenes.json');

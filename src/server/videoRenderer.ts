@@ -8,8 +8,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import { RenderJob, SceneSpec } from '../types/scene';
-import { sceneStore } from './sceneStore';
+import type { RenderJob, SceneSpec } from '../types/scene.ts';
+import { sceneStore } from './sceneStore.ts';
 
 const execFileAsync = promisify(execFile);
 

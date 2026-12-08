@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express, { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
@@ -16,10 +17,10 @@ import {
   executeTool,
   listMcpResources,
   readMcpResource,
-} from './src/server/mcpServer';
-import { sceneStore } from './src/server/sceneStore';
-import { startServerVideoRender, checkFfmpegCapabilities } from './src/server/videoRenderer';
-import { validateAndSanitizeSceneSpec } from './src/sandbox/sandboxSecurity';
+} from './src/server/mcpServer.ts';
+import { sceneStore } from './src/server/sceneStore.ts';
+import { startServerVideoRender, checkFfmpegCapabilities } from './src/server/videoRenderer.ts';
+import { validateAndSanitizeSceneSpec } from './src/sandbox/sandboxSecurity.ts';
 
 function escapeHtml(str: string): string {
   return str
@@ -36,8 +37,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
-const isProd = process.env.NODE_ENV === 'production';
+const portArgIdx = process.argv.indexOf('--port');
+const cliPort = portArgIdx !== -1 ? parseInt(process.argv[portArgIdx + 1], 10) : NaN;
+const PORT = !Number.isNaN(cliPort)
+  ? cliPort
+  : process.env.PORT
+    ? parseInt(process.env.PORT, 10)
+    : 3000;
+const distPath = path.resolve(__dirname, 'dist');
+const isDevCli = process.argv.includes('--port') || process.env.NODE_ENV === 'development';
+const isProd = process.env.NODE_ENV === 'production' || (!isDevCli && fs.existsSync(distPath));
 
 // Raw binary upload support for browser-rendered WebM/MP4 videos
 app.use('/api/renders/:jobId/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: '100mb' }));
@@ -813,7 +822,6 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));

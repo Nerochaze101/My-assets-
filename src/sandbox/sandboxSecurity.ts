@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { SceneSpec } from '../types/scene';
+import type { SceneSpec } from '../types/scene.ts';
 
 export interface ValidationResult {
   isValid: boolean;

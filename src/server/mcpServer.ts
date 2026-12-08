@@ -6,15 +6,15 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
   CallToolRequestSchema,
-  CallToolResult,
+  type CallToolResult,
   CallToolResultSchema,
   ListToolsRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { sceneStore } from './sceneStore';
-import { startServerVideoRender } from './videoRenderer';
-import { validateAndSanitizeSceneSpec } from '../sandbox/sandboxSecurity';
+import { sceneStore } from './sceneStore.ts';
+import { startServerVideoRender } from './videoRenderer.ts';
+import { validateAndSanitizeSceneSpec } from '../sandbox/sandboxSecurity.ts';
 
 export const UI_TEMPLATE_URI = 'ui://threejs/preview.html';
 
