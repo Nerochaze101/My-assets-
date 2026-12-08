@@ -19,11 +19,29 @@ import { validateAndSanitizeSceneSpec } from '../sandbox/sandboxSecurity.ts';
 
 export const UI_TEMPLATE_URI = 'ui://threejs/preview.html';
 
+export const MCP_SERVER_INSTRUCTIONS = `NCH Three.js 3D Scene & Video Studio MCP Server.
+
+AUTOMATIC WORKFLOW WHEN THE USER UPLOADS HTML/JS FILES IN CHAT:
+If the user attaches or uploads standalone Three.js .html or .js files (for example a character like "John(1).html" and/or an environment like "house environment and tree .html") without giving technical tool details, ALWAYS perform these steps automatically:
+1. READ THE ACTUAL FILE CONTENTS in your workspace/Python tool — NEVER pass local paths like "/mnt/data/..." to any MCP tool (this remote server cannot read your sandbox disk).
+   - Preferred encoding (avoids quote/newline issues and corruption): read bytes and encode UTF-8 base64 in Python, e.g. \`base64.b64encode(open(path, "rb").read()).decode("ascii")\`, and pass that string in \`htmlBase64\`.
+   - Alternatively, pass the complete raw file text in \`html\` (or extracted Three.js code in \`jsCode\`).
+2. AUTO-CLASSIFY EACH FILE'S ROLE from filename/contents:
+   - "character" for humanoids/avatars/rigs (e.g., John -> id "john-character").
+   - "environment" for rooms, houses, landscapes, trees, interiors (e.g., House -> id "house-environment").
+   - "prop" for standalone objects.
+3. IMPORT ASSETS: Call \`import_html_asset\` once per uploaded file with \`{ role, id, sourceFilename, htmlBase64 }\` (or \`html\` / \`jsCode\`).
+   - Shortcut for 2 small files: you may pass \`characterHtml\` and \`environmentHtml\` directly into \`create_scene\`.
+4. COMPOSE SCENE: Call \`create_scene\` referencing the imported \`characterAsset\` and \`environmentAsset\` IDs (plus \`characterPlacement: { roomName: "bedroom", alignToFloor: true }\` if placing a character inside an interior, and \`animationClip\` if the character exported animation tracks).
+5. RENDER VIDEO: Call \`render_video\` with the returned \`sceneId\` (default \`format: "mp4"\`, \`aspectRatio: "16:9"\`), then poll \`get_render_status\` until \`status === "completed"\`.
+6. RESPOND TO USER: Share the interactive 3D preview and the clickable MP4/WebM \`downloadUrl\` from \`get_render_status\`.
+7. LARGE FILE FALLBACK: Only if a file exceeds tool argument size limits, inspect \`uploadPageUrl\` from \`list_scene_assets\` (\`/?tab=import\`) and share it with the user.`;
+
 export const MCP_TOOLS = [
   {
     name: 'create_scene',
     description:
-      'Creates a new 3D Three.js animation or cinematic scene with PBR lighting, procedural meshes, keyframed animations, and camera shots, OR composes uploaded Three.js HTML character and environment assets (via registered IDs or inline characterHtml/environmentHtml). Persists the scene with a unique sceneId and returns an interactive MCP App preview.',
+      'Creates a 3D Three.js scene and interactive preview. If the user uploaded Three.js HTML files in chat, either call import_html_asset first and pass characterAsset/environmentAsset IDs here, OR pass the full file text directly in characterHtml / environmentHtml (never pass /mnt/data/... paths). Always returns sceneId and an interactive MCP App preview.',
     _meta: {
       ui: {
         resourceUri: UI_TEMPLATE_URI,
@@ -330,7 +348,7 @@ export const MCP_TOOLS = [
   {
     name: 'import_html_asset',
     description:
-      'Imports, validates, and extracts an uploaded standalone Three.js HTML or JS file (such as John(1).html or house environment and tree .html) into a reusable backend character, environment, or prop asset with a stable assetId. Read the uploaded file text in ChatGPT and pass it via "html", "htmlBase64", or "jsCode" (never pass /mnt/data/... paths). Then pass the returned assetId into create_scene and render_video.',
+      'Imports a user-uploaded standalone Three.js .html or .js file (e.g. character or house environment) into the server asset library and returns a stable assetId. IMPORTANT: When a user uploads files in ChatGPT chat, read the file bytes/text first — pass base64 via "htmlBase64" (recommended, e.g. base64.b64encode(...)), full source via "html", or JS via "jsCode". NEVER pass a "/mnt/data/..." path. After importing, immediately call create_scene -> render_video -> get_render_status.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1061,6 +1079,7 @@ export function createMcpServer(getBaseUrl: () => string) {
         tools: {},
         resources: {},
       },
+      instructions: MCP_SERVER_INSTRUCTIONS,
     }
   );
 

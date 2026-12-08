@@ -14,6 +14,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import {
   createMcpServer,
   MCP_TOOLS,
+  MCP_SERVER_INSTRUCTIONS,
   executeTool,
   listMcpResources,
   readMcpResource,
@@ -129,9 +130,10 @@ app.get(['/.well-known/mcp.json', '/mcp/manifest.json'], (req: Request, res: Res
     name_for_model: 'threejs_cinematic_preview',
     name_for_human: 'Three.js 3D Preview MCP App',
     description_for_model:
-      'Create, animate, simulate, and interactively preview 3D Three.js scenes, characters, camera shots, and video recordings directly inside ChatGPT conversation.',
+      'Create, animate, simulate, and interactively preview 3D Three.js scenes, characters, camera shots, and video recordings directly inside ChatGPT conversation. Supports importing user-uploaded Three.js HTML/JS files via import_html_asset (base64 or raw text) and rendering MP4/WebM video.',
     description_for_human:
       'Interactive 3D Three.js scene creation, animation mixer, timeline director, and video exporter for ChatGPT.',
+    instructions: MCP_SERVER_INSTRUCTIONS,
     mcp_endpoint: `${baseUrl}/mcp`,
     sse_endpoint: `${baseUrl}/mcp/sse`,
     tools: MCP_TOOLS,
@@ -297,6 +299,7 @@ app.post(['/mcp', '/mcp/message', '/mcp/messages'], async (req: Request, res: Re
               name: 'chatgpt-threejs-preview-mcp',
               version: '1.0.0',
             },
+            instructions: MCP_SERVER_INSTRUCTIONS,
           },
         });
       }

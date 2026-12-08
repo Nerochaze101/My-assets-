@@ -120,7 +120,14 @@ async function runTests() {
         'ui://threejs/preview.html',
         'create_scene must declare _meta.ui.resourceUri'
       );
-      return `Discovered ${toolNames.length} tools; verified UI template binding ${createTool._meta.ui.resourceUri}`;
+      const serverInstructions = mcpClient.getInstructions() || '';
+      assert.ok(
+        serverInstructions.includes('import_html_asset') &&
+          serverInstructions.includes('htmlBase64') &&
+          serverInstructions.includes('render_video'),
+        'MCP initialize response must expose server instructions for uploaded files'
+      );
+      return `Discovered ${toolNames.length} tools; verified UI binding & MCP instructions (${serverInstructions.length} chars)`;
     });
 
     // 3. Asset Listing

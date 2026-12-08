@@ -236,13 +236,27 @@ export const McpConnectionGuide: React.FC = () => {
             <span className="w-5 h-5 rounded-full bg-cyan-500/20 text-cyan-400 font-bold flex items-center justify-center flex-shrink-0 text-[11px]">
               3
             </span>
-            <div>
-              <p className="font-semibold text-slate-200">Prompt Instructions for ChatGPT</p>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-slate-200">Optional GPT Prompt Instructions for ChatGPT</p>
+                <button
+                  onClick={() =>
+                    copyToClipboard(
+                      `When I upload Three.js .html or .js files in chat, automatically read their full contents (encode bytes as UTF-8 base64 using Python base64.b64encode when possible, and never pass /mnt/data/... paths), infer each file's role ("character", "environment", or "prop"), import them with import_html_asset, compose them with create_scene, call render_video (MP4), poll get_render_status until completed, and share the interactive preview plus the clickable video download URL.`,
+                      'gpt-instructions'
+                    )
+                  }
+                  className="flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300"
+                >
+                  {copiedKey === 'gpt-instructions' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>Copy Instructions</span>
+                </button>
+              </div>
               <p className="text-slate-400 mt-0.5">
-                In the GPT Instructions, add:
+                The MCP server already sends upload instructions automatically during handshake. If you also want to paste them into a Custom GPT&apos;s Instructions box, use:
               </p>
-              <div className="mt-1.5 p-2 bg-slate-900 border border-slate-800 rounded font-mono text-[10px] text-slate-300">
-                &quot;Whenever the user asks to generate, simulate, or animate a 3D scene, character, or camera sequence, invoke the Three.js Preview MCP tool `create_scene`. Include the returned interactive MCP App preview resource URI directly in your response so the user can interactively view and control the 3D scene inside the conversation.&quot;
+              <div className="mt-1.5 p-2.5 bg-slate-900 border border-slate-800 rounded font-mono text-[10px] text-slate-300 leading-relaxed select-all">
+                When I upload Three.js .html or .js files in chat, automatically read their full contents (encode bytes as UTF-8 base64 using Python base64.b64encode when possible, and never pass /mnt/data/... paths), infer each file&apos;s role (&quot;character&quot;, &quot;environment&quot;, or &quot;prop&quot;), import them with import_html_asset, compose them with create_scene, call render_video (MP4), poll get_render_status until completed, and share the interactive preview plus the clickable video download URL.
               </div>
             </div>
           </div>
