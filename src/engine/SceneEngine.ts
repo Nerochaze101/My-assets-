@@ -9,6 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { SceneSpec, CameraShot } from '../types/scene';
 import { createObjectFromSpec } from './proceduralModels';
 import { audioSynthesizer } from './audioSynthesizer';
+import { validateAndSanitizeSceneSpec, executeSandboxedScript } from '../sandbox/sandboxSecurity';
 
 export interface SceneEngineStats {
   fps: number;
@@ -227,6 +228,23 @@ export class SceneEngine {
     this.camera.position.set(...spec.camera.position);
     this.controls.target.set(...spec.camera.target);
     this.controls.update();
+
+    // Sandboxed Custom Procedural Script (if provided)
+    if (spec.customJsCode) {
+      const check = validateAndSanitizeSceneSpec(spec);
+      if (check.isValid && check.sanitizedSpec?.customJsCode) {
+        executeSandboxedScript(check.sanitizedSpec.customJsCode, {
+          THREE,
+          scene: this.scene,
+          camera: this.camera,
+          renderer: this.renderer,
+        }).then((res) => {
+          if (!res.success) {
+            console.warn('Sandboxed customJsCode warning:', res.error);
+          }
+        });
+      }
+    }
   }
 
   // Camera Shot Selection

@@ -99,18 +99,34 @@ export interface SceneSpec {
   updatedAt: string;
 }
 
+export interface SceneControlState {
+  sceneId: string;
+  isPlaying: boolean;
+  currentTime: number;
+  speed: number;
+  activeCameraName: string | null;
+  activeCameraIndex: number;
+  revision: number;
+  lastAction?: string;
+  updatedAt: string;
+}
+
 export interface RenderJob {
   id: string;
   sceneId: string;
-  status: 'queued' | 'rendering' | 'completed' | 'failed';
+  status: 'queued' | 'rendering' | 'completed' | 'failed' | 'requires_client_capture';
   progress: number;
   format: 'webm' | 'mp4';
+  actualFormat?: 'webm' | 'mp4';
+  encoder?: 'ffmpeg' | 'browser_mediarecorder' | 'none';
+  fallbackReason?: string;
   aspectRatio: '16:9' | '9:16' | '1:1';
   resolution: { width: number; height: number };
   fps: number;
   duration: number;
   videoUrl?: string;
   downloadUrl?: string;
+  fileSizeBytes?: number;
   error?: string;
   createdAt: string;
   completedAt?: string;
@@ -121,7 +137,7 @@ export interface MCPAppPreviewResource {
   mimeType: 'text/html;profile=mcp-app';
   name: string;
   description: string;
-  blobUrl?: string;
+  text: string;
   metadata: {
     sceneId: string;
     title: string;

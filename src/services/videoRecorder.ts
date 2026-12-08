@@ -16,8 +16,11 @@ export interface VideoRecordingOptions {
 export interface VideoRecordingResult {
   blob: Blob;
   url: string;
+  requestedFormat: 'webm' | 'mp4';
   format: 'webm' | 'mp4';
+  fallbackReason?: string;
   aspectRatio: string;
+  resolution: { width: number; height: number };
   duration: number;
   sizeBytes: number;
   sizeFormatted: string;
@@ -38,36 +41,67 @@ export class VideoRecorder {
       throw new Error('Recording already in progress');
     }
 
-    const fps = options.fps || 30;
-    const requestedFormat = options.format || 'webm';
+    const fps = Math.max(15, Math.min(options.fps || 30, 60));
+    const requestedFormat = options.format === 'mp4' ? 'mp4' : 'webm';
     const aspectRatio = options.aspectRatio || '16:9';
 
-    // 1. Determine best supported mimeType
-    let mimeType = 'video/webm;codecs=vp9,opus';
-    let chosenFormat: 'webm' | 'mp4' = 'webm';
+    let targetWidth = 1280;
+    let targetHeight = 720;
+    if (aspectRatio === '9:16') {
+      targetWidth = 720;
+      targetHeight = 1280;
+    } else if (aspectRatio === '1:1') {
+      targetWidth = 1080;
+      targetHeight = 1080;
+    }
 
-    if (requestedFormat === 'mp4' && MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E,mp4a.40.2')) {
+    // 1. Determine best supported mimeType
+    let mimeType = 'video/webm';
+    let chosenFormat: 'webm' | 'mp4' = 'webm';
+    let fallbackReason: string | undefined;
+
+    if (
+      requestedFormat === 'mp4' &&
+      typeof MediaRecorder !== 'undefined' &&
+      MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E,mp4a.40.2')
+    ) {
       mimeType = 'video/mp4;codecs=avc1.42E01E,mp4a.40.2';
       chosenFormat = 'mp4';
-    } else if (requestedFormat === 'mp4' && MediaRecorder.isTypeSupported('video/mp4')) {
+    } else if (
+      requestedFormat === 'mp4' &&
+      typeof MediaRecorder !== 'undefined' &&
+      MediaRecorder.isTypeSupported('video/mp4')
+    ) {
       mimeType = 'video/mp4';
       chosenFormat = 'mp4';
-    } else if (MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')) {
-      mimeType = 'video/webm;codecs=vp9,opus';
-      chosenFormat = 'webm';
-    } else if (MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')) {
-      mimeType = 'video/webm;codecs=vp8,opus';
-      chosenFormat = 'webm';
-    } else if (MediaRecorder.isTypeSupported('video/webm')) {
-      mimeType = 'video/webm';
+    } else {
+      if (requestedFormat === 'mp4') {
+        fallbackReason =
+          'Browser MediaRecorder does not support native MP4 encoding; captured WebM (VP9/VP8) instead.';
+      }
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')) {
+        mimeType = 'video/webm;codecs=vp9,opus';
+      } else if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')) {
+        mimeType = 'video/webm;codecs=vp8,opus';
+      } else {
+        mimeType = 'video/webm';
+      }
       chosenFormat = 'webm';
     }
 
-    // 2. Prepare canvas stream
+    // 2. Temporarily configure renderer & camera aspect to requested export resolution
     const canvas = engine.renderer.domElement;
-    const canvasStream = canvas.captureStream(fps);
+    const prevWidth = canvas.clientWidth || 800;
+    const prevHeight = canvas.clientHeight || 500;
+    const prevPixelRatio = engine.renderer.getPixelRatio();
 
-    // 3. Attach audio stream from synthesizer if available
+    engine.renderer.setPixelRatio(1);
+    engine.renderer.setSize(targetWidth, targetHeight, false);
+    engine.camera.aspect = targetWidth / targetHeight;
+    engine.camera.updateProjectionMatrix();
+
+    // 3. Prepare canvas stream & audio track
+    const canvasStream = canvas.captureStream(fps);
     const audioTrack = audioSynthesizer.getAudioStream();
     if (audioTrack) {
       canvasStream.addTrack(audioTrack);
@@ -77,11 +111,18 @@ export class VideoRecorder {
     this.recordedChunks = [];
     this.isRecording = true;
 
+    const restoreCanvas = () => {
+      engine.renderer.setPixelRatio(prevPixelRatio);
+      engine.renderer.setSize(prevWidth, prevHeight, false);
+      engine.camera.aspect = prevWidth / Math.max(1, prevHeight);
+      engine.camera.updateProjectionMatrix();
+    };
+
     return new Promise<VideoRecordingResult>((resolve, reject) => {
       try {
         this.mediaRecorder = new MediaRecorder(canvasStream, {
           mimeType,
-          videoBitsPerSecond: 8000000, // 8 Mbps high quality
+          videoBitsPerSecond: 6000000,
         });
 
         this.mediaRecorder.ondataavailable = (event) => {
@@ -92,12 +133,15 @@ export class VideoRecorder {
 
         this.mediaRecorder.onstop = () => {
           this.isRecording = false;
+          restoreCanvas();
+
           const blob = new Blob(this.recordedChunks, { type: mimeType });
           const url = URL.createObjectURL(blob);
           const sizeBytes = blob.size;
-          const sizeFormatted = sizeBytes > 1024 * 1024
-            ? `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`
-            : `${(sizeBytes / 1024).toFixed(1)} KB`;
+          const sizeFormatted =
+            sizeBytes > 1024 * 1024
+              ? `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+              : `${(sizeBytes / 1024).toFixed(1)} KB`;
 
           const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
           const fileName = `threejs-mcp-${timestamp}.${chosenFormat}`;
@@ -105,8 +149,11 @@ export class VideoRecorder {
           resolve({
             blob,
             url,
+            requestedFormat,
             format: chosenFormat,
+            fallbackReason,
             aspectRatio,
+            resolution: { width: targetWidth, height: targetHeight },
             duration: durationSec,
             sizeBytes,
             sizeFormatted,
@@ -116,13 +163,14 @@ export class VideoRecorder {
 
         this.mediaRecorder.onerror = (e) => {
           this.isRecording = false;
+          restoreCanvas();
           reject(new Error(`MediaRecorder error: ${(e as any).error || 'Unknown'}`));
         };
 
-        // 5. Run recording loop from t=0 to t=durationSec
+        // 5. Run deterministic recording from t=0
         engine.seek(0);
         engine.play();
-        this.mediaRecorder.start(100); // 100ms slice
+        this.mediaRecorder.start(100);
 
         const startTime = performance.now();
         const intervalId = window.setInterval(() => {
@@ -146,6 +194,7 @@ export class VideoRecorder {
         }, 100);
       } catch (err: any) {
         this.isRecording = false;
+        restoreCanvas();
         reject(err);
       }
     });

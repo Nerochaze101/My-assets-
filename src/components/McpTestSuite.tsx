@@ -51,7 +51,7 @@ export const McpTestSuite: React.FC = () => {
       id: 'test-mcp-health',
       name: 'MCP Server Health & Discovery',
       category: 'mcp',
-      description: 'Verifies /health endpoint returns JSON-RPC 2024-11-05 protocol metadata',
+      description: 'Verifies /health endpoint returns MCP 2025-11-25 protocol and FFmpeg status',
       run: async () => {
         const res = await fetch('/health');
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
@@ -64,7 +64,7 @@ export const McpTestSuite: React.FC = () => {
       id: 'test-mcp-tools-list',
       name: 'Tool Discovery & Schema Validation',
       category: 'mcp',
-      description: 'Discovers tools/list via JSON-RPC 2.0 POST /mcp and validates create_scene schema',
+      description: 'Discovers tools/list via JSON-RPC 2.0 POST /mcp and validates create_scene & MCP Apps UI binding',
       run: async () => {
         const res = await fetch('/mcp', {
           method: 'POST',
@@ -85,14 +85,17 @@ export const McpTestSuite: React.FC = () => {
         if (!createTool || !createTool.inputSchema) {
           throw new Error('create_scene tool missing from catalog');
         }
+        if (createTool._meta?.ui?.resourceUri !== 'ui://threejs/preview.html') {
+          throw new Error('create_scene missing _meta.ui.resourceUri binding');
+        }
         return { passed: true, message: `Validated ${tools.length} tools including create_scene, preview_scene, render_video.` };
       },
     },
     {
       id: 'test-scene-creation',
-      name: 'End-to-End Scene Creation (Bedroom Awakening)',
+      name: 'End-to-End Scene Creation (CallToolResult Compliant)',
       category: 'mcp',
-      description: 'Invokes create_scene tool and verifies returned scene ID and MCP App preview resource',
+      description: 'Invokes create_scene tool and validates structuredContent, TextResourceContents, and sceneId persistence',
       run: async () => {
         const res = await fetch('/mcp', {
           method: 'POST',
@@ -114,11 +117,21 @@ export const McpTestSuite: React.FC = () => {
         });
         const data = await res.json();
         if (data.error) throw new Error(data.error.message);
-        const resourceContent = data.result?.content?.find((c: any) => c.type === 'resource');
-        if (!resourceContent?.resource?.metadata?.interactiveUrl) {
-          throw new Error('Missing interactiveUrl in MCP resource output');
+        const result = data.result;
+        if (result?.isError) throw new Error('create_scene returned isError: true');
+        const resourceContent = result?.content?.find((c: any) => c.type === 'resource');
+        if (!resourceContent?.resource?.uri || typeof resourceContent?.resource?.text !== 'string' || !resourceContent.resource.text) {
+          throw new Error('EmbeddedResource missing valid uri or non-empty text field');
         }
-        return { passed: true, message: `Created scene: ${data.result.data?.scene?.id}. URI: ${resourceContent.resource.uri}` };
+        if (!result?.structuredContent?.sceneId || !result?.structuredContent?.previewUrl) {
+          throw new Error('Missing structuredContent.sceneId or structuredContent.previewUrl');
+        }
+        // Clean up temporary test scene
+        await fetch(`/api/scenes/${encodeURIComponent(result.structuredContent.sceneId)}`, { method: 'DELETE' }).catch(() => {});
+        return {
+          passed: true,
+          message: `Created scene: ${result.structuredContent.sceneId}. URI: ${resourceContent.resource.uri}`,
+        };
       },
     },
     {

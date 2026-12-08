@@ -113,8 +113,65 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
 
     window.addEventListener('message', handleParentMessage);
 
+    // Subscribe to live server-side control_scene SSE commands
+    let eventSource: EventSource | null = null;
+    try {
+      eventSource = new EventSource(`/api/scenes/${encodeURIComponent(scene.id)}/events`);
+      eventSource.onmessage = (evt) => {
+        try {
+          const payload = JSON.parse(evt.data);
+          if (payload.type === 'control' && engineRef.current) {
+            const cmd = payload;
+            if (cmd.action === 'play') {
+              engineRef.current.play();
+              setIsPlaying(true);
+            } else if (cmd.action === 'pause') {
+              engineRef.current.pause();
+              setIsPlaying(false);
+            } else if (cmd.action === 'restart') {
+              engineRef.current.restart();
+              setIsPlaying(true);
+              setCurrentTime(0);
+            } else if (cmd.action === 'seek' && typeof cmd.time === 'number') {
+              engineRef.current.seek(cmd.time);
+              setCurrentTime(cmd.time);
+            } else if (cmd.action === 'set_speed' && typeof cmd.speed === 'number') {
+              engineRef.current.setSpeed(cmd.speed);
+              setPlaybackSpeed(cmd.speed);
+            } else if (cmd.action === 'switch_camera' && cmd.state?.activeCameraIndex !== undefined) {
+              engineRef.current.setCameraShot(cmd.state.activeCameraIndex);
+              if (cmd.state.activeCameraName) {
+                setActiveShot(cmd.state.activeCameraName);
+              }
+            }
+          }
+        } catch {
+          // ignore malformed SSE event
+        }
+      };
+    } catch {
+      // SSE optional
+    }
+
+    // Check if launched with ?autoRecord=true&jobId=...
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autoRecord') === 'true') {
+      const ar = params.get('aspectRatio');
+      const fmt = params.get('format');
+      if (ar === '9:16' || ar === '1:1' || ar === '16:9') {
+        setRecordAspectRatio(ar);
+      }
+      if (fmt === 'mp4' || fmt === 'webm') {
+        setRecordFormat(fmt);
+      }
+      setTimeout(() => {
+        handleStartRecording(params.get('jobId') || undefined);
+      }, 600);
+    }
+
     return () => {
       window.removeEventListener('message', handleParentMessage);
+      if (eventSource) eventSource.close();
       engine.dispose();
       engineRef.current = null;
     };
@@ -256,7 +313,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   };
 
   // Video recording handler
-  const handleStartRecording = async () => {
+  const handleStartRecording = async (uploadJobId?: string) => {
     if (!engineRef.current) return;
     setIsRecording(true);
     setRecordProgress(0);
@@ -272,6 +329,16 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
       });
 
       setRecordingResult(result);
+
+      if (uploadJobId) {
+        await fetch(`/api/renders/${encodeURIComponent(uploadJobId)}/upload`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': result.blob.type || (result.format === 'mp4' ? 'video/mp4' : 'video/webm'),
+          },
+          body: result.blob,
+        }).catch(() => {});
+      }
     } catch (err: any) {
       console.error('Recording failed:', err);
     } finally {
@@ -331,7 +398,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
 
           {/* Record Video Button */}
           <button
-            onClick={handleStartRecording}
+            onClick={() => handleStartRecording()}
             disabled={isRecording}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-medium shadow-lg transition-all active:scale-95 disabled:opacity-50"
           >
@@ -518,6 +585,12 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
                   <span>Video successfully rendered and ready for playback or download!</span>
                 </div>
 
+                {recordingResult.fallbackReason && (
+                  <div className="text-amber-300 text-[11px] bg-amber-950/40 border border-amber-700/50 p-2 rounded-lg">
+                    {recordingResult.fallbackReason}
+                  </div>
+                )}
+
                 <div className="bg-slate-950 rounded-lg overflow-hidden border border-slate-800 aspect-video relative flex items-center justify-center">
                   <video
                     src={recordingResult.url}
@@ -600,7 +673,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
                 </div>
 
                 <button
-                  onClick={handleStartRecording}
+                  onClick={() => handleStartRecording()}
                   className="mt-2 flex items-center justify-center gap-2 w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-sm font-semibold shadow-lg transition-all"
                 >
                   <Video className="w-4 h-4" />

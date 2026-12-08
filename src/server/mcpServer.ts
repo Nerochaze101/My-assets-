@@ -4,20 +4,32 @@
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import {
   CallToolRequestSchema,
+  CallToolResult,
+  CallToolResultSchema,
   ListToolsRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { sceneStore } from './sceneStore';
-import { SceneSpec } from '../types/scene';
+import { startServerVideoRender } from './videoRenderer';
+import { validateAndSanitizeSceneSpec } from '../sandbox/sandboxSecurity';
+
+export const UI_TEMPLATE_URI = 'ui://threejs/preview.html';
 
 export const MCP_TOOLS = [
   {
     name: 'create_scene',
-    description: 'Creates a new 3D Three.js animation or cinematic scene with PBR lighting, procedural meshes, keyframed animations, and camera shots. Returns the interactive MCP App preview resource for display inside ChatGPT.',
+    description:
+      'Creates a new 3D Three.js animation or cinematic scene with PBR lighting, procedural meshes, keyframed animations, and camera shots. Persists the scene with a unique sceneId and returns an interactive MCP App preview.',
+    _meta: {
+      ui: {
+        resourceUri: UI_TEMPLATE_URI,
+      },
+      'openai/outputTemplate': UI_TEMPLATE_URI,
+      'openai/widgetAccessible': true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -27,12 +39,18 @@ export const MCP_TOOLS = [
         },
         description: {
           type: 'string',
-          description: 'High-level description of the scene and action (e.g. "A sleeping character wakes up when his phone rings on the nightstand")',
+          description:
+            'High-level description of the scene and action (e.g. "A sleeping character wakes up when his phone rings on the nightstand")',
         },
         duration: {
           type: 'number',
           description: 'Scene animation duration in seconds (default 8.0)',
           default: 8,
+        },
+        fps: {
+          type: 'number',
+          description: 'Target frame rate (default 30)',
+          default: 30,
         },
         environment: {
           type: 'string',
@@ -102,7 +120,19 @@ export const MCP_TOOLS = [
             type: 'object',
             properties: {
               targetId: { type: 'string' },
-              property: { type: 'string', enum: ['position', 'rotation', 'scale', 'opacity', 'lightIntensity', 'emissiveIntensity', 'vibrate', 'action'] },
+              property: {
+                type: 'string',
+                enum: [
+                  'position',
+                  'rotation',
+                  'scale',
+                  'opacity',
+                  'lightIntensity',
+                  'emissiveIntensity',
+                  'vibrate',
+                  'action',
+                ],
+              },
               keyframes: {
                 type: 'array',
                 items: {
@@ -129,7 +159,7 @@ export const MCP_TOOLS = [
         },
         customJsCode: {
           type: 'string',
-          description: 'Optional custom sandboxed Three.js procedural script for special effects or particle equations',
+          description: 'Optional custom sandboxed Three.js procedural script for special effects',
         },
       },
       required: ['title', 'description'],
@@ -137,7 +167,15 @@ export const MCP_TOOLS = [
   },
   {
     name: 'preview_scene',
-    description: 'Generates and returns the interactive 3D Three.js preview resource for direct embedded rendering inside the ChatGPT conversation through the MCP App UI widget.',
+    description:
+      'Loads a saved 3D Three.js scene by sceneId and returns the interactive MCP App preview resource for embedded rendering inside ChatGPT.',
+    _meta: {
+      ui: {
+        resourceUri: UI_TEMPLATE_URI,
+      },
+      'openai/outputTemplate': UI_TEMPLATE_URI,
+      'openai/widgetAccessible': true,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -151,7 +189,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'control_scene',
-    description: 'Sends real-time playback and camera controls (play, pause, restart, seek, switch camera angle, change playback speed) to an active Three.js preview session.',
+    description:
+      'Sends real-time playback and camera controls (play, pause, restart, seek, switch_camera, set_speed) to an active Three.js scene session.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -182,7 +221,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'render_video',
-    description: 'Executes the video rendering pipeline. Deterministically captures canvas animation frames into an actual downloadable video (WebM / MP4) with audio synchronization and selectable aspect ratios.',
+    description:
+      'Submits an asynchronous video rendering job for a saved scene in WebM or MP4 format, respecting aspect ratio (16:9, 9:16, 1:1), FPS, camera shots, and audio. Returns a jobId to poll via get_render_status.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -200,12 +240,12 @@ export const MCP_TOOLS = [
           type: 'string',
           enum: ['16:9', '9:16', '1:1'],
           default: '16:9',
-          description: 'Video frame ratio (16:9 cinematic landscape, 9:16 vertical reels, 1:1 square)',
+          description: 'Video frame ratio (16:9 landscape, 9:16 vertical, 1:1 square)',
         },
         fps: {
           type: 'number',
           default: 30,
-          description: 'Target frame rate',
+          description: 'Target frame rate (15-60)',
         },
       },
       required: ['sceneId'],
@@ -213,7 +253,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'get_render_status',
-    description: 'Checks the rendering progress, status, and download links for a video export job.',
+    description: 'Polls rendering progress, encoder details, and downloadable video URL for a render job.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -227,7 +267,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'export_scene',
-    description: 'Exports the complete 3D scene package into standalone HTML/JS bundles, Three.js source code, or scene descriptor JSON.',
+    description:
+      'Exports a saved 3D scene into a standalone HTML viewer, Three.js JS module source, or scene descriptor JSON.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -247,7 +288,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'list_scene_assets',
-    description: 'Lists available procedural 3D models (bedroom furniture, characters, phones, sci-fi vehicles), PBR materials, lighting environments, and audio presets ready for scene construction.',
+    description:
+      'Lists available procedural 3D models (bedroom furniture, characters, phones, sci-fi vehicles), PBR materials, lighting environments, and audio presets ready for scene construction.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -255,204 +297,470 @@ export const MCP_TOOLS = [
   },
 ];
 
+function validateResult(result: CallToolResult): CallToolResult {
+  return CallToolResultSchema.parse(result);
+}
+
 /**
- * Handles tool execution logic across both MCP SDK transport and direct JSON-RPC 2.0 HTTP POST
+ * Lists all registered MCP resources (both the universal UI template and individual scene URIs)
  */
-export async function executeTool(name: string, args: any, baseUrl: string) {
+export function listMcpResources(baseUrl: string) {
+  const scenes = sceneStore.getAllScenes();
+  return [
+    {
+      uri: UI_TEMPLATE_URI,
+      name: 'NCH Three.js Interactive 3D Viewport',
+      description: 'Interactive WebGL Three.js MCP App UI widget for rendering and controlling 3D scenes inside ChatGPT.',
+      mimeType: 'text/html;profile=mcp-app',
+      _meta: {
+        ui: {
+          prefersBorder: true,
+          csp: {
+            connectDomains: [baseUrl],
+            resourceDomains: [baseUrl],
+            frameDomains: [baseUrl],
+          },
+        },
+      },
+    },
+    ...scenes.map((scene) => ({
+      uri: `threejs://scene/${scene.id}`,
+      name: scene.title,
+      description: scene.description,
+      mimeType: 'text/html;profile=mcp-app',
+    })),
+  ];
+}
+
+/**
+ * Reads an MCP resource by URI (supports ui://threejs/preview.html and threejs://scene/{id})
+ */
+export function readMcpResource(uri: string, baseUrl: string) {
+  if (uri === UI_TEMPLATE_URI) {
+    return {
+      contents: [
+        {
+          uri: UI_TEMPLATE_URI,
+          mimeType: 'text/html;profile=mcp-app',
+          text: sceneStore.getUiTemplateHtml(baseUrl),
+          _meta: {
+            ui: {
+              prefersBorder: true,
+              csp: {
+                connectDomains: [baseUrl],
+                resourceDomains: [baseUrl],
+                frameDomains: [baseUrl],
+              },
+            },
+          },
+        },
+      ],
+    };
+  }
+
+  const match = uri.match(/^threejs:\/\/scene\/(.+)$/);
+  if (!match) {
+    return null;
+  }
+
+  const sceneId = match[1];
+  const previewResource = sceneStore.getPreviewResource(sceneId, baseUrl);
+  if (!previewResource) {
+    return null;
+  }
+
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: 'text/html;profile=mcp-app',
+        text: previewResource.text,
+        _meta: {
+          ui: {
+            prefersBorder: true,
+            csp: {
+              connectDomains: [baseUrl],
+              resourceDomains: [baseUrl],
+              frameDomains: [baseUrl],
+            },
+          },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * Executes an MCP tool and returns a strictly validated CallToolResult
+ */
+export async function executeTool(
+  name: string,
+  args: Record<string, any>,
+  baseUrl: string
+): Promise<CallToolResult> {
   switch (name) {
     case 'create_scene': {
-      // If prompt specifically asks for bedroom wakeup and minimal spec provided, match to rich scenario
-      let specToCreate = { ...args };
-      if (!specToCreate.objects || specToCreate.objects.length === 0) {
-        const desc = (specToCreate.description || specToCreate.title || '').toLowerCase();
+      let specInput = { ...args };
+
+      // Match semantic prompts to rich prebuilt scenes if no explicit objects array provided
+      if (!Array.isArray(specInput.objects) || specInput.objects.length === 0) {
+        const desc = `${specInput.title || ''} ${specInput.description || ''}`.toLowerCase();
         if (desc.includes('bedroom') || desc.includes('sleep') || desc.includes('phone') || desc.includes('wake')) {
           const defaultBedroom = sceneStore.getScene('bedroom-wakeup');
           if (defaultBedroom) {
-            specToCreate = {
+            specInput = {
               ...defaultBedroom,
-              ...specToCreate,
-              id: `scene-bedroom-${Date.now().toString(36)}`,
+              ...specInput,
+              id: undefined, // force unique new ID
             };
+          }
+        } else if (desc.includes('cyber') || desc.includes('drone') || desc.includes('neon') || desc.includes('rain')) {
+          const defaultCyber = sceneStore.getScene('cyberpunk-alley');
+          if (defaultCyber) {
+            specInput = { ...defaultCyber, ...specInput, id: undefined };
+          }
+        } else if (desc.includes('solar') || desc.includes('planet') || desc.includes('space') || desc.includes('orbit')) {
+          const defaultSpace = sceneStore.getScene('solar-planetary');
+          if (defaultSpace) {
+            specInput = { ...defaultSpace, ...specInput, id: undefined };
           }
         }
       }
 
-      const scene = sceneStore.createScene(specToCreate);
-      const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl);
+      const validation = validateAndSanitizeSceneSpec(specInput);
+      if (!validation.isValid || !validation.sanitizedSpec) {
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Scene specification rejected by security validator: ${validation.errors.join('; ')}`,
+            },
+          ],
+        });
+      }
 
-      return {
+      // Ensure unique scene ID generation even if user didn't supply objects
+      const { id: _ignoredId, ...specWithoutId } = validation.sanitizedSpec;
+      const scene = sceneStore.createScene(
+        args.id ? validation.sanitizedSpec : specWithoutId
+      );
+      const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl)!;
+      const previewUrl = previewResource.metadata.interactiveUrl;
+
+      const structuredSummary = {
+        sceneId: scene.id,
+        title: scene.title,
+        status: 'ready',
+        duration: scene.duration,
+        fps: scene.fps,
+        environment: scene.environment,
+        objectsCount: scene.objects.length,
+        animationsCount: scene.animations.length,
+        previewUrl,
+        mcpResourceUri: previewResource.uri,
+        uiResourceUri: UI_TEMPLATE_URI,
+      };
+
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `✅ 3D Three.js Scene Created Successfully!\n\n**Scene ID**: ${scene.id}\n**Title**: ${scene.title}\n**Duration**: ${scene.duration}s\n**Environment**: ${scene.environment}\n**Objects Count**: ${scene.objects.length}\n**Animation Tracks**: ${scene.animations.length}\n**Interactive MCP App Preview**: ${previewResource?.metadata.interactiveUrl}\n\nRendering session initialized. The interactive Three.js preview is ready for embedded playback inside the ChatGPT conversation.`,
+            text: `3D Three.js scene created and persisted.\n\nScene ID: ${scene.id}\nTitle: ${scene.title}\nDuration: ${scene.duration}s\nEnvironment: ${scene.environment}\nInteractive Preview: ${previewUrl}\n\n${JSON.stringify(structuredSummary, null, 2)}`,
           },
           {
             type: 'resource',
-            resource: previewResource,
+            resource: {
+              uri: previewResource.uri,
+              mimeType: 'text/html;profile=mcp-app',
+              text: previewResource.text,
+            },
           },
         ],
-        data: {
-          scene,
-          previewUrl: previewResource?.metadata.interactiveUrl,
+        structuredContent: structuredSummary,
+        _meta: {
+          ui: {
+            resourceUri: UI_TEMPLATE_URI,
+          },
+          'openai/outputTemplate': UI_TEMPLATE_URI,
         },
-      };
+      });
     }
 
     case 'preview_scene': {
-      const { sceneId } = args;
+      const sceneId = String(args.sceneId || '');
       const scene = sceneStore.getScene(sceneId);
       if (!scene) {
-        throw new Error(`Scene not found: "${sceneId}". Available scenes: ${sceneStore.getAllScenes().map(s => s.id).join(', ')}`);
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Scene not found: "${sceneId}". Available scenes: ${sceneStore.getAllScenes().map((s) => s.id).join(', ')}`,
+            },
+          ],
+        });
       }
 
-      const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl);
-      return {
+      const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl)!;
+      const previewUrl = previewResource.metadata.interactiveUrl;
+      const controlState = sceneStore.getControlState(scene.id);
+
+      const structuredSummary = {
+        sceneId: scene.id,
+        title: scene.title,
+        status: 'ready',
+        duration: scene.duration,
+        previewUrl,
+        mcpResourceUri: previewResource.uri,
+        uiResourceUri: UI_TEMPLATE_URI,
+        controlState,
+      };
+
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `🎬 Interactive Three.js Preview for "${scene.title}" (${scene.duration}s)\n\nInteractive controls: Orbit, Pan, Zoom, Play/Pause, Camera Shot Switching, Timeline Scrubbing.\nDirect URL: ${previewResource?.metadata.interactiveUrl}`,
+            text: `Interactive Three.js Preview ready for "${scene.title}" (${scene.duration}s).\n\nScene ID: ${scene.id}\nInteractive URL: ${previewUrl}`,
           },
           {
             type: 'resource',
-            resource: previewResource,
+            resource: {
+              uri: previewResource.uri,
+              mimeType: 'text/html;profile=mcp-app',
+              text: previewResource.text,
+            },
           },
         ],
-        data: {
-          sceneId: scene.id,
-          previewUrl: previewResource?.metadata.interactiveUrl,
-          title: scene.title,
-          duration: scene.duration,
+        structuredContent: structuredSummary,
+        _meta: {
+          ui: {
+            resourceUri: UI_TEMPLATE_URI,
+          },
+          'openai/outputTemplate': UI_TEMPLATE_URI,
         },
-      };
+      });
     }
 
     case 'control_scene': {
-      const { sceneId, action, time, cameraName, speed } = args;
-      const scene = sceneStore.getScene(sceneId);
-      if (!scene) {
-        throw new Error(`Scene not found: "${sceneId}"`);
+      const sceneId = String(args.sceneId || '');
+      const action = args.action;
+      const result = sceneStore.applyControlCommand(sceneId, {
+        action,
+        time: args.time,
+        cameraName: args.cameraName,
+        speed: args.speed,
+      });
+
+      if (!result.ok || !result.state) {
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Control command failed: ${result.error}`,
+            },
+          ],
+        });
       }
 
-      return {
+      const summary = {
+        sceneId,
+        action,
+        acknowledged: true,
+        state: result.state,
+      };
+
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `🕹️ Dispatched control command "${action}" to scene "${scene.title}" (ID: ${sceneId})${time !== undefined ? ` at time ${time}s` : ''}${cameraName ? ` camera: ${cameraName}` : ''}${speed ? ` speed: ${speed}x` : ''}.`,
+            text: `Control command "${action}" applied to scene "${sceneId}" (revision ${result.state.revision}).\n\n${JSON.stringify(summary, null, 2)}`,
           },
         ],
-        data: {
-          sceneId,
-          action,
-          time,
-          cameraName,
-          speed,
-          acknowledged: true,
-        },
-      };
+        structuredContent: summary,
+      });
     }
 
     case 'render_video': {
-      const { sceneId, format = 'webm', aspectRatio = '16:9', fps = 30 } = args;
+      const sceneId = String(args.sceneId || '');
+      const format = args.format === 'mp4' ? 'mp4' : 'webm';
+      const aspectRatio =
+        args.aspectRatio === '9:16' || args.aspectRatio === '1:1' ? args.aspectRatio : '16:9';
+      const fps = Number(args.fps) || 30;
+
       const scene = sceneStore.getScene(sceneId);
       if (!scene) {
-        throw new Error(`Scene not found: "${sceneId}"`);
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Scene not found: "${sceneId}". Available scenes: ${sceneStore.getAllScenes().map((s) => s.id).join(', ')}`,
+            },
+          ],
+        });
       }
 
       const job = sceneStore.createRenderJob(sceneId, { format, aspectRatio, fps });
       if (!job) {
-        throw new Error('Failed to create video render job');
+        return validateResult({
+          isError: true,
+          content: [{ type: 'text', text: 'Failed to create video render job.' }],
+        });
       }
 
-      // Simulate rendering progress update
-      job.status = 'rendering';
-      job.progress = 25;
-      job.videoUrl = `${baseUrl}/preview/${sceneId}?autoRecord=true&jobId=${job.id}&aspectRatio=${aspectRatio}`;
+      job.videoUrl = `${baseUrl}/preview/${sceneId}?autoRecord=true&jobId=${job.id}&aspectRatio=${aspectRatio}&format=${format}`;
       job.downloadUrl = `${baseUrl}/api/scenes/${sceneId}/video-download?jobId=${job.id}`;
+      sceneStore.updateRenderJob(job.id, {
+        videoUrl: job.videoUrl,
+        downloadUrl: job.downloadUrl,
+      });
 
-      return {
+      const updatedJob = await startServerVideoRender(job, scene);
+
+      const summary = {
+        jobId: updatedJob.id,
+        sceneId: updatedJob.sceneId,
+        status: updatedJob.status,
+        progress: updatedJob.progress,
+        requestedFormat: updatedJob.format,
+        actualFormat: updatedJob.actualFormat || updatedJob.format,
+        encoder: updatedJob.encoder || 'none',
+        fallbackReason: updatedJob.fallbackReason || null,
+        aspectRatio: updatedJob.aspectRatio,
+        resolution: updatedJob.resolution,
+        fps: updatedJob.fps,
+        duration: updatedJob.duration,
+        downloadUrl: updatedJob.downloadUrl,
+        videoUrl: updatedJob.videoUrl,
+      };
+
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `📹 Video Rendering Pipeline Initialized for "${scene.title}"\n\n**Job ID**: ${job.id}\n**Format**: ${job.format.toUpperCase()}\n**Aspect Ratio**: ${job.aspectRatio} (${job.resolution.width}x${job.resolution.height})\n**FPS**: ${job.fps}\n**Duration**: ${job.duration}s\n**Status**: Rendering in progress (25%)\n\nThe high-resolution canvas capture is recording deterministic animation frames. Use get_render_status with jobId="${job.id}" to monitor progress.`,
+            text: `Video render job ${updatedJob.id} created for "${scene.title}".\nStatus: ${updatedJob.status} (${updatedJob.progress}%)\nRequested Format: ${updatedJob.format.toUpperCase()} (${updatedJob.resolution.width}x${updatedJob.resolution.height} @ ${updatedJob.fps}fps)\n${updatedJob.fallbackReason ? `Note: ${updatedJob.fallbackReason}\n` : ''}Poll progress with get_render_status(jobId="${updatedJob.id}").`,
           },
         ],
-        data: job,
-      };
+        structuredContent: summary,
+      });
     }
 
     case 'get_render_status': {
-      const { jobId } = args;
+      const jobId = String(args.jobId || '');
       const job = sceneStore.getRenderJob(jobId);
       if (!job) {
-        throw new Error(`Render job not found: "${jobId}"`);
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Render job not found: "${jobId}"`,
+            },
+          ],
+        });
       }
 
-      // Simulate progressive completion for jobs
-      if (job.status === 'rendering') {
-        const elapsed = (Date.now() - new Date(job.createdAt).getTime()) / 1000;
-        if (elapsed > 4) {
-          job.status = 'completed';
-          job.progress = 100;
-          job.completedAt = new Date().toISOString();
-        } else {
-          job.progress = Math.min(95, Math.floor(25 + elapsed * 20));
-        }
-      }
+      const summary = {
+        jobId: job.id,
+        sceneId: job.sceneId,
+        status: job.status,
+        progress: job.progress,
+        requestedFormat: job.format,
+        actualFormat: job.actualFormat || job.format,
+        encoder: job.encoder || 'none',
+        fallbackReason: job.fallbackReason || null,
+        fileSizeBytes: job.fileSizeBytes || 0,
+        downloadUrl: job.status === 'completed' ? job.downloadUrl : null,
+        videoUrl: job.videoUrl,
+        error: job.error || null,
+      };
 
-      return {
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `📊 Render Job Status: **${job.status.toUpperCase()}** (${job.progress}%)\n\nJob ID: ${job.id}\nFormat: ${job.format.toUpperCase()} (${job.resolution.width}x${job.resolution.height} @ ${job.fps}fps)\nScene: ${job.sceneId}\n${job.status === 'completed' ? `Download Video: ${job.downloadUrl}` : 'Rendering deterministic frames...'}\nInteractive Player: ${job.videoUrl}`,
+            text: `Render job ${job.id}: ${job.status.toUpperCase()} (${job.progress}%).\nFormat: ${(job.actualFormat || job.format).toUpperCase()} (${job.resolution.width}x${job.resolution.height} @ ${job.fps}fps)\n${job.status === 'completed' ? `Download URL: ${job.downloadUrl} (${job.fileSizeBytes || 0} bytes)` : job.fallbackReason || job.error || 'Encoding in progress...'}`,
           },
         ],
-        data: job,
-      };
+        structuredContent: summary,
+      });
     }
 
     case 'export_scene': {
-      const { sceneId, exportFormat = 'html_standalone' } = args;
+      const sceneId = String(args.sceneId || '');
+      const exportFormat =
+        args.exportFormat === 'threejs_source' || args.exportFormat === 'scene_json'
+          ? args.exportFormat
+          : 'html_standalone';
+
       const scene = sceneStore.getScene(sceneId);
       if (!scene) {
-        throw new Error(`Scene not found: "${sceneId}"`);
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Scene not found: "${sceneId}". Available scenes: ${sceneStore.getAllScenes().map((s) => s.id).join(', ')}`,
+            },
+          ],
+        });
       }
 
       const exportUrl = `${baseUrl}/api/scenes/${sceneId}/export?format=${exportFormat}`;
-      return {
+      const summary = {
+        sceneId,
+        exportFormat,
+        exportUrl,
+      };
+
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `📦 Scene Export Ready for "${scene.title}"\n\nFormat: ${exportFormat}\nDownload URL: ${exportUrl}\n\nContains complete Three.js scene definitions, procedural geometry generators, animation tracks, lighting presets, and camera director data.`,
+            text: `Scene export ready for "${scene.title}" (${exportFormat}).\nDownload URL: ${exportUrl}`,
           },
         ],
-        data: {
-          sceneId,
-          exportFormat,
-          exportUrl,
-        },
-      };
+        structuredContent: summary,
+      });
     }
 
     case 'list_scene_assets': {
       const catalog = sceneStore.getAssetCatalog();
-      return {
+      return validateResult({
+        isError: false,
         content: [
           {
             type: 'text',
-            text: `🎨 Available Three.js Procedural 3D Assets & Presets:\n\n**Procedural Geometries & Models**:\n${catalog.proceduralGeometries.map(g => `• **${g.id}**: ${g.name}`).join('\n')}\n\n**Lighting Environments**:\n${catalog.lightingPresets.map(l => `• **${l.id}**: ${l.name}`).join('\n')}\n\n**Audio Synthesizer Presets**:\n${catalog.audioPresets.map(a => `• **${a.id}**: ${a.name}`).join('\n')}`,
+            text: `Available Three.js Procedural 3D Assets & Presets:\n\nProcedural Geometries:\n${catalog.proceduralGeometries.map((g) => `- ${g.id}: ${g.name}`).join('\n')}\n\nLighting Environments:\n${catalog.lightingPresets.map((l) => `- ${l.id}: ${l.name}`).join('\n')}\n\nAudio Presets:\n${catalog.audioPresets.map((a) => `- ${a.id}: ${a.name}`).join('\n')}`,
           },
         ],
-        data: catalog,
-      };
+        structuredContent: catalog,
+      });
     }
 
     default:
-      throw new Error(`Unknown MCP tool: "${name}"`);
+      return validateResult({
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: `Unknown MCP tool: "${name}"`,
+          },
+        ],
+      });
   }
 }
 
 /**
- * Creates and configures the official Model Context Protocol server instance
+ * Creates and configures the official Model Context Protocol Server instance
  */
 export function createMcpServer(getBaseUrl: () => string) {
   const server = new Server(
@@ -468,22 +776,17 @@ export function createMcpServer(getBaseUrl: () => string) {
     }
   );
 
-  // List tools
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return {
-      tools: MCP_TOOLS,
-    };
+    return { tools: MCP_TOOLS };
   });
 
-  // Call tool
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: toolArgs } = request.params;
     const baseUrl = getBaseUrl();
     try {
-      const result = await executeTool(name, toolArgs || {}, baseUrl);
-      return result;
+      return await executeTool(name, (toolArgs as Record<string, any>) || {}, baseUrl);
     } catch (err: any) {
-      return {
+      return validateResult({
         isError: true,
         content: [
           {
@@ -491,52 +794,23 @@ export function createMcpServer(getBaseUrl: () => string) {
             text: `Error executing MCP tool "${name}": ${err.message || String(err)}`,
           },
         ],
-      };
+      });
     }
   });
 
-  // List resources
   server.setRequestHandler(ListResourcesRequestSchema, async () => {
-    const baseUrl = getBaseUrl();
-    const scenes = sceneStore.getAllScenes();
-    const resources = scenes.map((scene) => ({
-      uri: `threejs://scene/${scene.id}`,
-      name: scene.title,
-      description: scene.description,
-      mimeType: 'text/html;profile=mcp-app',
-      metadata: {
-        interactiveUrl: `${baseUrl}/preview/${scene.id}?mcp=true`,
-      },
-    }));
-
     return {
-      resources,
+      resources: listMcpResources(getBaseUrl()),
     };
   });
 
-  // Read resource
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const { uri } = request.params;
-    const baseUrl = getBaseUrl();
-    const match = uri.match(/^threejs:\/\/scene\/(.+)$/);
-    if (!match) {
+    const res = readMcpResource(uri, getBaseUrl());
+    if (!res) {
       throw new Error(`Resource not found for uri: ${uri}`);
     }
-    const sceneId = match[1];
-    const previewResource = sceneStore.getPreviewResource(sceneId, baseUrl);
-    if (!previewResource) {
-      throw new Error(`Scene not found: ${sceneId}`);
-    }
-
-    return {
-      contents: [
-        {
-          uri,
-          mimeType: 'text/html;profile=mcp-app',
-          text: `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${previewResource.name}</title></head><body style="margin:0;overflow:hidden;background:#0f172a;"><iframe src="${previewResource.metadata.interactiveUrl}" style="width:100vw;height:100vh;border:none;" allow="autoplay; fullscreen"></iframe></body></html>`,
-        },
-      ],
-    };
+    return res;
   });
 
   return server;

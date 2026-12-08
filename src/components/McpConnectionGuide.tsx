@@ -42,7 +42,7 @@ export const McpConnectionGuide: React.FC = () => {
     "id": 1,
     "method": "initialize",
     "params": {
-      "protocolVersion": "2024-11-05",
+      "protocolVersion": "2025-11-25",
       "capabilities": {}
     }
   }'`;
@@ -121,7 +121,7 @@ export const McpConnectionGuide: React.FC = () => {
           Connecting Your Three.js MCP Server to ChatGPT
         </h1>
         <p className="text-slate-400 text-xs sm:text-sm mt-1">
-          This server implements the official Model Context Protocol (MCP) standard 2024-11-05 with both JSON-RPC 2.0 HTTP POST and Server-Sent Events (SSE) transports.
+          This server implements the official Model Context Protocol (MCP) 2025-11-25 &amp; MCP Apps UI standard (<code className="text-cyan-400 font-mono">ui://threejs/preview.html</code>) over Streamable HTTP, JSON-RPC 2.0 POST, and Server-Sent Events (SSE).
         </p>
       </div>
 
@@ -153,13 +153,13 @@ export const McpConnectionGuide: React.FC = () => {
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-bold text-cyan-400 font-mono">MCP JSON-RPC 2.0 POST</span>
+              <span className="text-xs font-bold text-cyan-400 font-mono">MCP Streamable HTTP / JSON-RPC</span>
               <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-400 text-[10px] rounded font-semibold">
                 ACTIVE
               </span>
             </div>
             <p className="text-xs text-slate-300 mb-2">
-              Primary endpoint for ChatGPT custom actions and direct MCP HTTP clients.
+              Primary endpoint for ChatGPT MCP Apps Connectors and StreamableHTTP clients.
             </p>
             <div className="bg-slate-950 p-2 rounded font-mono text-xs text-slate-200 border border-slate-800 break-all select-all">
               {origin}/mcp
@@ -281,7 +281,7 @@ export const McpConnectionGuide: React.FC = () => {
         <div className="space-y-2 text-xs">
           <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1 font-mono text-[11px]">
             <div><strong>Environment:</strong> <span className="text-cyan-300">Node</span></div>
-            <div><strong>Build Command:</strong> <span className="text-emerald-300">npm install && npm run build</span></div>
+            <div><strong>Build Command:</strong> <span className="text-emerald-300">npm install --legacy-peer-deps &amp;&amp; npm run build</span></div>
             <div><strong>Start Command:</strong> <span className="text-emerald-300">npm start</span></div>
             <div><strong>Health Check Path:</strong> <span className="text-purple-300">/health</span></div>
             <div><strong>Auto-Provisioned Blueprint:</strong> <span className="text-amber-300">render.yaml</span></div>
