@@ -25,7 +25,8 @@ app.use(express.json({ limit: '15mb' }));
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, baggage, sentry-trace');
+  res.header('Access-Control-Allow-Headers', '*');
+  res.header('Access-Control-Expose-Headers', '*');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -73,8 +74,67 @@ app.get(['/.well-known/mcp.json', '/mcp/manifest.json'], (req: Request, res: Res
   });
 });
 
-// JSON-RPC 2.0 direct POST endpoint (Universal MCP support for ChatGPT Remote Actions & HTTP POST)
-app.post('/mcp', async (req: Request, res: Response) => {
+// Active SSE Transports
+const activeTransports: Map<string, SSEServerTransport> = new Map();
+
+async function handleSseSession(req: Request, res: Response) {
+  const baseUrl = getBaseUrl(req);
+  const messagePath = `${baseUrl}/mcp/message`;
+  const transport = new SSEServerTransport(messagePath, res);
+  const mcpServer = createMcpServer(() => baseUrl);
+
+  await mcpServer.connect(transport);
+  activeTransports.set(transport.sessionId, transport);
+
+  req.on('close', () => {
+    activeTransports.delete(transport.sessionId);
+  });
+}
+
+// Dual GET endpoint: Handles SSE stream if requested, or returns JSON discovery/status
+app.get(['/mcp', '/mcp/sse'], async (req: Request, res: Response) => {
+  const accept = req.headers.accept || '';
+  if (accept.includes('text/event-stream') || req.path === '/mcp/sse') {
+    return handleSseSession(req, res);
+  }
+
+  const baseUrl = getBaseUrl(req);
+  return res.json({
+    status: 'ok',
+    name: 'chatgpt-threejs-preview-mcp',
+    version: '1.0.0',
+    mcp_protocol_version: '2024-11-05',
+    endpoints: {
+      jsonrpc_post: `${baseUrl}/mcp`,
+      sse_stream: `${baseUrl}/mcp/sse`,
+      sse_messages: `${baseUrl}/mcp/message`,
+      manifest: `${baseUrl}/.well-known/mcp.json`,
+      preview: `${baseUrl}/preview/:sceneId?mcp=true`,
+    },
+    tools: MCP_TOOLS.map(t => ({ name: t.name, description: t.description })),
+  });
+});
+
+// JSON-RPC 2.0 direct POST endpoint & SSE session message router
+app.post(['/mcp', '/mcp/message', '/mcp/messages'], async (req: Request, res: Response) => {
+  const sessionId = (req.query.sessionId as string) || (req.headers['mcp-session-id'] as string);
+
+  // If this POST is intended for an active SSE session
+  if (sessionId && activeTransports.has(sessionId)) {
+    await activeTransports.get(sessionId)!.handlePostMessage(req, res);
+    return;
+  }
+
+  // If posted to /mcp/message without valid session
+  if (req.path.includes('/mcp/message')) {
+    if (activeTransports.size === 1) {
+      const singleTransport = Array.from(activeTransports.values())[0];
+      await singleTransport.handlePostMessage(req, res);
+      return;
+    }
+    return res.status(400).send('Session not found or expired');
+  }
+
   const body = req.body;
   const baseUrl = getBaseUrl(req);
 
@@ -212,32 +272,6 @@ app.post('/mcp', async (req: Request, res: Response) => {
       error: { code: -32603, message: err.message || 'Internal tool execution error' },
     });
   }
-});
-
-// Standard SSE Transport for MCP clients that support SSE
-const activeTransports: Map<string, SSEServerTransport> = new Map();
-
-app.get('/mcp/sse', async (req: Request, res: Response) => {
-  const transport = new SSEServerTransport('/mcp/message', res);
-  const mcpServer = createMcpServer(() => getBaseUrl(req));
-
-  await mcpServer.connect(transport);
-  activeTransports.set(transport.sessionId, transport);
-
-  req.on('close', () => {
-    activeTransports.delete(transport.sessionId);
-  });
-});
-
-app.post('/mcp/message', async (req: Request, res: Response) => {
-  const sessionId = req.query.sessionId as string;
-  const transport = activeTransports.get(sessionId);
-
-  if (!transport) {
-    return res.status(400).send('Session not found or expired');
-  }
-
-  await transport.handlePostMessage(req, res);
 });
 
 // REST API Routes

@@ -125,6 +125,28 @@ export const McpConnectionGuide: React.FC = () => {
         </p>
       </div>
 
+      {/* Troubleshooting Alert Card for "Couldn't reach MCP server" */}
+      <div className="bg-amber-950/40 border border-amber-600/40 rounded-xl p-4 flex flex-col gap-2">
+        <div className="flex items-center gap-2 text-amber-300 font-bold text-xs">
+          <ShieldCheck className="w-4 h-4 text-amber-400 flex-shrink-0" />
+          <span>Troubleshooting: &quot;Couldn&apos;t reach the MCP server&quot; Error in ChatGPT</span>
+        </div>
+        <p className="text-xs text-slate-300 leading-relaxed">
+          ChatGPT runs on OpenAI cloud servers and must reach a public HTTPS URL. This error happens for 3 reasons:
+        </p>
+        <ul className="text-xs text-slate-300 space-y-1.5 list-disc pl-5">
+          <li>
+            <strong>Using AI Studio preview URL:</strong> The AI Studio URL is protected by Google SSO authentication, so external OpenAI servers cannot access it directly.
+          </li>
+          <li>
+            <strong>Using localhost:</strong> ChatGPT cannot access <code className="text-amber-300 font-mono">localhost</code> without a public tunnel (such as ngrok or cloudflared).
+          </li>
+          <li>
+            <strong>Render Free Tier Cold Start:</strong> On Render&apos;s free tier, inactive services sleep. Open your Render service URL in a browser tab first (e.g. <code className="text-amber-300 font-mono">https://your-service.onrender.com/health</code>) until it replies <code className="text-emerald-400 font-mono">{`{"status":"ok"}`}</code>, then reconnect in ChatGPT.
+          </li>
+        </ul>
+      </div>
+
       {/* Production Endpoints Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Endpoint 1: Universal MCP */}
