@@ -6,10 +6,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { SceneSpec, CameraShot } from '../types/scene';
+import type { SceneSpec, ImportedAsset } from '../types/scene';
 import { createObjectFromSpec } from './proceduralModels';
 import { audioSynthesizer } from './audioSynthesizer';
 import { validateAndSanitizeSceneSpec, executeSandboxedScript } from '../sandbox/sandboxSecurity';
+import { composeSceneAssets, type ComposedSceneResult } from './htmlAssetRuntime';
+
+export interface ImportedAssetsBundle {
+  character?: ImportedAsset | null;
+  environment?: ImportedAsset | null;
+}
 
 export interface SceneEngineStats {
   fps: number;
@@ -28,6 +34,8 @@ export class SceneEngine {
   public controls: OrbitControls;
 
   private currentSpec: SceneSpec;
+  private importedAssets?: ImportedAssetsBundle;
+  private composedAssets: ComposedSceneResult | null = null;
   private objectsMap: Map<string, THREE.Object3D> = new Map();
   private lightsMap: Map<string, THREE.Light> = new Map();
 
@@ -54,10 +62,16 @@ export class SceneEngine {
   // Software GL detection
   private isSoftwareGl: boolean;
 
-  constructor(container: HTMLElement, spec: SceneSpec, onStatsUpdate?: (stats: SceneEngineStats) => void) {
+  constructor(
+    container: HTMLElement,
+    spec: SceneSpec,
+    onStatsUpdate?: (stats: SceneEngineStats) => void,
+    importedAssets?: ImportedAssetsBundle
+  ) {
     this.container = container;
     this.currentSpec = spec;
     this.onStatsUpdate = onStatsUpdate;
+    this.importedAssets = importedAssets;
 
     this.isSoftwareGl = (() => {
       try {
@@ -137,11 +151,17 @@ export class SceneEngine {
     this.renderer.setSize(width, height);
   };
 
-  public loadScene(spec: SceneSpec) {
+  public loadScene(spec: SceneSpec, importedAssets?: ImportedAssetsBundle) {
     this.currentSpec = spec;
+    this.importedAssets = importedAssets ?? this.importedAssets;
     this.currentTime = 0;
     this.audioTriggered = false;
     this.activeShotIndex = -1;
+
+    if (this.composedAssets) {
+      this.composedAssets.dispose();
+      this.composedAssets = null;
+    }
 
     // Clear previous objects
     while (this.scene.children.length > 0) {
@@ -224,9 +244,58 @@ export class SceneEngine {
       this.objectsMap.set(objSpec.id, obj);
     }
 
+    // Compose real imported HTML character / environment assets if referenced
+    if (spec.characterAsset || spec.environmentAsset) {
+      const charAsset = spec.characterAsset ? this.importedAssets?.character : undefined;
+      const envAsset = spec.environmentAsset ? this.importedAssets?.environment : undefined;
+
+      if (spec.characterAsset && !charAsset) {
+        throw new Error(`Missing required characterAsset "${spec.characterAsset}". Placeholder fallback is disabled.`);
+      }
+      if (spec.environmentAsset && !envAsset) {
+        throw new Error(`Missing required environmentAsset "${spec.environmentAsset}". Placeholder fallback is disabled.`);
+      }
+
+      const composed = composeSceneAssets(THREE, {
+        characterModule: charAsset
+          ? { scriptModuleCode: charAsset.scriptModuleCode, factoryName: charAsset.factoryName }
+          : undefined,
+        environmentModule: envAsset
+          ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
+          : undefined,
+        characterPlacement: spec.characterPlacement,
+        animationClip: spec.animationClip,
+        hostRenderer: this.renderer,
+      });
+
+      this.composedAssets = composed;
+      this.scene.add(composed.rootGroup);
+
+      if (composed.environmentRoot) {
+        this.objectsMap.set('imported_environment', composed.environmentRoot);
+      }
+      if (composed.characterRoot) {
+        this.objectsMap.set('imported_character', composed.characterRoot);
+      }
+
+      if (composed.environmentMeta.background) {
+        this.scene.background = composed.environmentMeta.background;
+      }
+      if (composed.environmentMeta.fog) {
+        this.scene.fog = composed.environmentMeta.fog;
+      }
+    }
+
     // Default Camera
     this.camera.position.set(...spec.camera.position);
     this.controls.target.set(...spec.camera.target);
+    if (this.composedAssets?.characterRoot && (!spec.camera.shots || spec.camera.shots.length === 0)) {
+      const charCenter = new THREE.Vector3();
+      new THREE.Box3().setFromObject(this.composedAssets.characterRoot).getCenter(charCenter);
+      if (Number.isFinite(charCenter.y)) {
+        this.controls.target.copy(charCenter);
+      }
+    }
     this.controls.update();
 
     // Sandboxed Custom Procedural Script (if provided)
@@ -247,6 +316,18 @@ export class SceneEngine {
     }
   }
 
+  public getComposedAssetInfo() {
+    if (!this.composedAssets) return null;
+    return {
+      hasCharacter: Boolean(this.composedAssets.characterInstance),
+      hasEnvironment: Boolean(this.composedAssets.environmentInstance),
+      characterStats: this.composedAssets.characterInstance?.stats || null,
+      environmentStats: this.composedAssets.environmentInstance?.stats || null,
+      clipNames: this.composedAssets.clips.map((c) => c.name),
+      mixerCount: this.composedAssets.mixers.length,
+    };
+  }
+
   // Camera Shot Selection
   public setCameraShot(shotIndex: number) {
     if (!this.currentSpec.camera.shots || !this.currentSpec.camera.shots[shotIndex]) return;
@@ -260,8 +341,11 @@ export class SceneEngine {
   }
 
   // Animation Update
-  public updateSceneToTime(t: number) {
+  public updateSceneToTime(t: number, fromTick: boolean = false) {
     this.currentTime = Math.max(0, Math.min(t, this.currentSpec.duration));
+    if (!fromTick && this.composedAssets) {
+      this.composedAssets.seek(this.currentTime);
+    }
 
     // 1. Audio Trigger
     if (this.currentSpec.audio) {
@@ -442,11 +526,15 @@ export class SceneEngine {
     this.lastTime = timestamp;
 
     if (this.isPlaying) {
-      let nextTime = this.currentTime + delta * this.playbackSpeed;
+      const scaledDelta = Math.min(delta, 0.1) * this.playbackSpeed;
+      let nextTime = this.currentTime + scaledDelta;
       if (nextTime > this.currentSpec.duration) {
         nextTime = 0; // loop playback
       }
-      this.updateSceneToTime(nextTime);
+      this.updateSceneToTime(nextTime, true);
+      if (this.composedAssets) {
+        this.composedAssets.update(scaledDelta, this.currentTime);
+      }
     }
 
     this.controls.update();
@@ -499,6 +587,11 @@ export class SceneEngine {
     this.isDisposed = true;
     cancelAnimationFrame(this.frameId);
     window.removeEventListener('resize', this.handleResize);
+
+    if (this.composedAssets) {
+      this.composedAssets.dispose();
+      this.composedAssets = null;
+    }
 
     this.controls.dispose();
     this.renderer.dispose();

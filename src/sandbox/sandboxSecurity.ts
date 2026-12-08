@@ -85,6 +85,51 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
     }
   }
 
+  const characterAsset =
+    typeof input.characterAsset === 'string' && input.characterAsset.trim()
+      ? input.characterAsset.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+      : undefined;
+  const environmentAsset =
+    typeof input.environmentAsset === 'string' && input.environmentAsset.trim()
+      ? input.environmentAsset.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+      : undefined;
+  const animationClip =
+    typeof input.animationClip === 'string' && input.animationClip.trim()
+      ? input.animationClip.trim().replace(/[<>]/g, '').slice(0, 120)
+      : undefined;
+
+  const characterPlacement =
+    input.characterPlacement && typeof input.characterPlacement === 'object'
+      ? {
+          position:
+            Array.isArray(input.characterPlacement.position) &&
+            input.characterPlacement.position.length >= 3
+              ? ([
+                  Number(input.characterPlacement.position[0]) || 0,
+                  Number(input.characterPlacement.position[1]) || 0,
+                  Number(input.characterPlacement.position[2]) || 0,
+                ] as [number, number, number])
+              : undefined,
+          rotationY:
+            typeof input.characterPlacement.rotationY === 'number'
+              ? input.characterPlacement.rotationY
+              : undefined,
+          scale:
+            typeof input.characterPlacement.scale === 'number' &&
+            input.characterPlacement.scale > 0
+              ? Math.min(10, Math.max(0.05, input.characterPlacement.scale))
+              : undefined,
+          roomName:
+            typeof input.characterPlacement.roomName === 'string'
+              ? input.characterPlacement.roomName.replace(/[<>]/g, '').slice(0, 80)
+              : undefined,
+          alignToFloor:
+            typeof input.characterPlacement.alignToFloor === 'boolean'
+              ? input.characterPlacement.alignToFloor
+              : true,
+        }
+      : undefined;
+
   const sanitizedSpec: SceneSpec = {
     id: input.id || `scene-${Date.now().toString(36)}`,
     title,
@@ -94,6 +139,10 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
     environment: ['dawn', 'cyberpunk', 'studio', 'night', 'space', 'sunset'].includes(input.environment)
       ? input.environment
       : 'dawn',
+    characterAsset,
+    environmentAsset,
+    characterPlacement,
+    animationClip,
     background: {
       color: bgColor,
       fog: input.background?.fog,

@@ -13,6 +13,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { sceneStore } from './sceneStore.ts';
+import { assetStore } from './assetStore.ts';
 import { startServerVideoRender } from './videoRenderer.ts';
 import { validateAndSanitizeSceneSpec } from '../sandbox/sandboxSecurity.ts';
 
@@ -22,7 +23,7 @@ export const MCP_TOOLS = [
   {
     name: 'create_scene',
     description:
-      'Creates a new 3D Three.js animation or cinematic scene with PBR lighting, procedural meshes, keyframed animations, and camera shots. Persists the scene with a unique sceneId and returns an interactive MCP App preview.',
+      'Creates a new 3D Three.js animation or cinematic scene with PBR lighting, procedural meshes, keyframed animations, and camera shots, OR composes uploaded Three.js HTML character and environment assets (via registered IDs or inline characterHtml/environmentHtml). Persists the scene with a unique sceneId and returns an interactive MCP App preview.',
     _meta: {
       ui: {
         resourceUri: UI_TEMPLATE_URI,
@@ -57,6 +58,37 @@ export const MCP_TOOLS = [
           enum: ['dawn', 'cyberpunk', 'studio', 'night', 'space', 'sunset'],
           description: 'Lighting and reflection environment preset',
           default: 'dawn',
+        },
+        characterAsset: {
+          type: 'string',
+          description: 'Registered asset ID of an imported Three.js HTML character (e.g. "john-character")',
+        },
+        environmentAsset: {
+          type: 'string',
+          description: 'Registered asset ID of an imported Three.js HTML environment (e.g. "house-environment")',
+        },
+        characterHtml: {
+          type: 'string',
+          description: 'Optional full HTML or Three.js source text of an uploaded character file to auto-import and compose directly',
+        },
+        environmentHtml: {
+          type: 'string',
+          description: 'Optional full HTML or Three.js source text of an uploaded environment file to auto-import and compose directly',
+        },
+        characterPlacement: {
+          type: 'object',
+          description: 'Placement and floor-alignment overrides for characterAsset inside environmentAsset',
+          properties: {
+            position: { type: 'array', items: { type: 'number' } },
+            rotationY: { type: 'number' },
+            scale: { type: 'number' },
+            roomName: { type: 'string' },
+            alignToFloor: { type: 'boolean', default: true },
+          },
+        },
+        animationClip: {
+          type: 'string',
+          description: 'Optional AnimationClip name exported by characterAsset to play by default',
         },
         camera: {
           type: 'object',
@@ -289,10 +321,50 @@ export const MCP_TOOLS = [
   {
     name: 'list_scene_assets',
     description:
-      'Lists available procedural 3D models (bedroom furniture, characters, phones, sci-fi vehicles), PBR materials, lighting environments, and audio presets ready for scene construction.',
+      'Lists imported HTML Three.js character/environment assets as well as procedural 3D models, PBR materials, lighting environments, and audio presets.',
     inputSchema: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    name: 'import_html_asset',
+    description:
+      'Imports, validates, and extracts an uploaded standalone Three.js HTML or JS file (such as John(1).html or house environment and tree .html) into a reusable backend character, environment, or prop asset with a stable assetId. Read the uploaded file text in ChatGPT and pass it via "html", "htmlBase64", or "jsCode" (never pass /mnt/data/... paths). Then pass the returned assetId into create_scene and render_video.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        html: {
+          type: 'string',
+          description: 'Full standalone HTML source text containing Three.js character or environment code',
+        },
+        jsCode: {
+          type: 'string',
+          description: 'Extracted raw Three.js JavaScript module code (alternative to full HTML)',
+        },
+        htmlBase64: {
+          type: 'string',
+          description: 'Base64-encoded UTF-8 HTML/JS file content (alternative to raw text)',
+        },
+        id: {
+          type: 'string',
+          description: 'Stable asset ID (e.g. "john-character" or "house-environment")',
+        },
+        name: {
+          type: 'string',
+          description: 'Human-readable asset name',
+        },
+        role: {
+          type: 'string',
+          enum: ['character', 'environment', 'prop'],
+          description: 'Asset role for scene composition',
+        },
+        sourceFilename: {
+          type: 'string',
+          description: 'Original HTML filename (e.g. "John(1).html")',
+        },
+      },
+      required: ['role'],
     },
   },
 ];
@@ -402,8 +474,126 @@ export async function executeTool(
     case 'create_scene': {
       let specInput = { ...args };
 
-      // Match semantic prompts to rich prebuilt scenes if no explicit objects array provided
-      if (!Array.isArray(specInput.objects) || specInput.objects.length === 0) {
+      // Allow seamless one-step inline HTML/JS asset import directly on create_scene when ChatGPT passes uploaded files
+      if (typeof specInput.characterHtml === 'string' && specInput.characterHtml.trim() && !specInput.characterAsset) {
+        try {
+          const importedChar = assetStore.importHtmlAsset({
+            html: specInput.characterHtml,
+            id: 'john-character',
+            role: 'character',
+            sourceFilename: 'uploaded-character.html',
+          });
+          specInput.characterAsset = importedChar.id;
+        } catch (err: any) {
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Inline characterHtml import failed: ${err?.message || String(err)}`,
+              },
+            ],
+          });
+        }
+      }
+      if (typeof specInput.environmentHtml === 'string' && specInput.environmentHtml.trim() && !specInput.environmentAsset) {
+        try {
+          const importedEnv = assetStore.importHtmlAsset({
+            html: specInput.environmentHtml,
+            id: 'house-environment',
+            role: 'environment',
+            sourceFilename: 'uploaded-environment.html',
+          });
+          specInput.environmentAsset = importedEnv.id;
+        } catch (err: any) {
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Inline environmentHtml import failed: ${err?.message || String(err)}`,
+              },
+            ],
+          });
+        }
+      }
+      delete specInput.characterHtml;
+      delete specInput.environmentHtml;
+
+      const hasAssetRefs = Boolean(specInput.characterAsset || specInput.environmentAsset);
+
+      // Verify explicit characterAsset / environmentAsset strictly before proceeding (zero silent fallbacks)
+      let resolvedCharacter = undefined;
+      let resolvedEnvironment = undefined;
+
+      if (specInput.characterAsset) {
+        const charId = String(specInput.characterAsset).trim();
+        resolvedCharacter = assetStore.getAsset(charId);
+        if (!resolvedCharacter) {
+          const available = assetStore
+            .getAllAssets(false)
+            .filter((a) => a.role === 'character')
+            .map((a) => a.id);
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Character asset "${charId}" is not registered. Import it first via POST /api/assets/import or import_html_asset. Available character assets: ${available.length ? available.join(', ') : 'none'}.`,
+              },
+            ],
+          });
+        }
+      }
+
+      if (specInput.environmentAsset) {
+        const envId = String(specInput.environmentAsset).trim();
+        resolvedEnvironment = assetStore.getAsset(envId);
+        if (!resolvedEnvironment) {
+          const available = assetStore
+            .getAllAssets(false)
+            .filter((a) => a.role === 'environment')
+            .map((a) => a.id);
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Environment asset "${envId}" is not registered. Import it first via POST /api/assets/import or import_html_asset. Available environment assets: ${available.length ? available.join(', ') : 'none'}.`,
+              },
+            ],
+          });
+        }
+      }
+
+      // Generate smart camera framing from imported environment/character bounds if no explicit camera provided
+      if (hasAssetRefs && !specInput.camera) {
+        const spawn = resolvedEnvironment?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
+        const envSize = resolvedEnvironment?.placementHints?.boundsSize || [8, 4, 8];
+        const dist = Math.max(4.5, Math.min(14, Math.max(envSize[0], envSize[2]) * 0.45));
+        specInput.camera = {
+          fov: 45,
+          position: [spawn[0] + dist * 0.85, spawn[1] + 2.6, spawn[2] + dist],
+          target: [spawn[0], spawn[1] + 1.0, spawn[2]],
+          shots: [
+            {
+              time: 0,
+              name: 'Establishing Shot',
+              position: [spawn[0] + dist * 1.1, spawn[1] + 3.2, spawn[2] + dist * 1.1],
+              target: [spawn[0], spawn[1] + 1.0, spawn[2]],
+            },
+            {
+              time: Math.max(1.5, (Number(specInput.duration) || 8) * 0.4),
+              name: 'Character Medium Shot',
+              position: [spawn[0] + 2.2, spawn[1] + 1.55, spawn[2] + 2.8],
+              target: [spawn[0], spawn[1] + 1.1, spawn[2]],
+            },
+          ],
+        };
+      }
+
+      // Match semantic prompts to rich prebuilt scenes ONLY if neither objects nor imported assets were provided
+      if (!hasAssetRefs && (!Array.isArray(specInput.objects) || specInput.objects.length === 0)) {
         const desc = `${specInput.title || ''} ${specInput.description || ''}`.toLowerCase();
         if (desc.includes('bedroom') || desc.includes('sleep') || desc.includes('phone') || desc.includes('wake')) {
           const defaultBedroom = sceneStore.getScene('bedroom-wakeup');
@@ -440,7 +630,7 @@ export async function executeTool(
         });
       }
 
-      // Ensure unique scene ID generation even if user didn't supply objects
+      // Ensure unique scene ID generation unless explicitly provided
       const { id: _ignoredId, ...specWithoutId } = validation.sanitizedSpec;
       const scene = sceneStore.createScene(
         args.id ? validation.sanitizedSpec : specWithoutId
@@ -455,6 +645,13 @@ export async function executeTool(
         duration: scene.duration,
         fps: scene.fps,
         environment: scene.environment,
+        characterAsset: scene.characterAsset || null,
+        environmentAsset: scene.environmentAsset || null,
+        availableAnimations: resolvedCharacter?.animations || [],
+        importedAssetStats: {
+          character: resolvedCharacter?.stats || null,
+          environment: resolvedEnvironment?.stats || null,
+        },
         objectsCount: scene.objects.length,
         animationsCount: scene.animations.length,
         previewUrl,
@@ -467,7 +664,7 @@ export async function executeTool(
         content: [
           {
             type: 'text',
-            text: `3D Three.js scene created and persisted.\n\nScene ID: ${scene.id}\nTitle: ${scene.title}\nDuration: ${scene.duration}s\nEnvironment: ${scene.environment}\nInteractive Preview: ${previewUrl}\n\n${JSON.stringify(structuredSummary, null, 2)}`,
+            text: `3D Three.js scene created and persisted.\n\nScene ID: ${scene.id}\nTitle: ${scene.title}\nDuration: ${scene.duration}s\nEnvironment: ${scene.environment}\n${scene.characterAsset ? `Character Asset: ${scene.characterAsset} (${resolvedCharacter?.stats.meshCount} meshes)\n` : ''}${scene.environmentAsset ? `Environment Asset: ${scene.environmentAsset} (${resolvedEnvironment?.stats.meshCount} meshes)\n` : ''}Interactive Preview: ${previewUrl}\n\n${JSON.stringify(structuredSummary, null, 2)}`,
           },
           {
             type: 'resource',
@@ -503,6 +700,19 @@ export async function executeTool(
         });
       }
 
+      const resolved = sceneStore.resolveSceneAssets(scene);
+      if (resolved.missing.length > 0) {
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Cannot preview scene "${scene.id}": ${resolved.missing.join('; ')}. Re-import the missing HTML asset(s) first.`,
+            },
+          ],
+        });
+      }
+
       const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl)!;
       const previewUrl = previewResource.metadata.interactiveUrl;
       const controlState = sceneStore.getControlState(scene.id);
@@ -512,6 +722,8 @@ export async function executeTool(
         title: scene.title,
         status: 'ready',
         duration: scene.duration,
+        characterAsset: scene.characterAsset || null,
+        environmentAsset: scene.environmentAsset || null,
         previewUrl,
         mcpResourceUri: previewResource.uri,
         uiResourceUri: UI_TEMPLATE_URI,
@@ -605,6 +817,19 @@ export async function executeTool(
         });
       }
 
+      const resolved = sceneStore.resolveSceneAssets(scene);
+      if (resolved.missing.length > 0) {
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Cannot render scene "${sceneId}": ${resolved.missing.join('; ')}.`,
+            },
+          ],
+        });
+      }
+
       const job = sceneStore.createRenderJob(sceneId, { format, aspectRatio, fps });
       if (!job) {
         return validateResult({
@@ -631,6 +856,8 @@ export async function executeTool(
         actualFormat: updatedJob.actualFormat || updatedJob.format,
         encoder: updatedJob.encoder || 'none',
         fallbackReason: updatedJob.fallbackReason || null,
+        characterAsset: scene.characterAsset || null,
+        environmentAsset: scene.environmentAsset || null,
         aspectRatio: updatedJob.aspectRatio,
         resolution: updatedJob.resolution,
         fps: updatedJob.fps,
@@ -734,16 +961,77 @@ export async function executeTool(
 
     case 'list_scene_assets': {
       const catalog = sceneStore.getAssetCatalog();
+      const importedAssets = assetStore.getAllAssets(false);
+      const uploadPageUrl = `${baseUrl}/?tab=import`;
       return validateResult({
         isError: false,
         content: [
           {
             type: 'text',
-            text: `Available Three.js Procedural 3D Assets & Presets:\n\nProcedural Geometries:\n${catalog.proceduralGeometries.map((g) => `- ${g.id}: ${g.name}`).join('\n')}\n\nLighting Environments:\n${catalog.lightingPresets.map((l) => `- ${l.id}: ${l.name}`).join('\n')}\n\nAudio Presets:\n${catalog.audioPresets.map((a) => `- ${a.id}: ${a.name}`).join('\n')}`,
+            text: `Available Three.js Assets & Presets:\n\nUpload HTML Assets in Browser: ${uploadPageUrl}\n(Or pass uploaded HTML text/base64 directly from ChatGPT via import_html_asset)\n\nImported HTML Assets (${importedAssets.length}):\n${importedAssets.length ? importedAssets.map((a) => `- ${a.id} (${a.role}): ${a.name} [${a.stats.meshCount} meshes, ${a.animations.length} animations]`).join('\n') : '- None imported yet'}\n\nProcedural Geometries:\n${catalog.proceduralGeometries.map((g) => `- ${g.id}: ${g.name}`).join('\n')}\n\nLighting Environments:\n${catalog.lightingPresets.map((l) => `- ${l.id}: ${l.name}`).join('\n')}\n\nAudio Presets:\n${catalog.audioPresets.map((a) => `- ${a.id}: ${a.name}`).join('\n')}`,
           },
         ],
-        structuredContent: catalog,
+        structuredContent: {
+          ...catalog,
+          uploadPageUrl,
+          importedAssets,
+        },
       });
+    }
+
+    case 'import_html_asset': {
+      try {
+        const role =
+          args.role === 'character' || args.role === 'environment' || args.role === 'prop'
+            ? args.role
+            : null;
+        if (!role) {
+          return validateResult({
+            isError: true,
+            content: [{ type: 'text', text: 'Invalid role: must be "character", "environment", or "prop".' }],
+          });
+        }
+        const saved = assetStore.importHtmlAsset({
+          html: typeof args.html === 'string' ? args.html : undefined,
+          jsCode: typeof args.jsCode === 'string' ? args.jsCode : undefined,
+          htmlBase64: typeof args.htmlBase64 === 'string' ? args.htmlBase64 : undefined,
+          id: args.id ? String(args.id) : undefined,
+          name: args.name ? String(args.name) : undefined,
+          role,
+          sourceFilename: args.sourceFilename ? String(args.sourceFilename) : undefined,
+        });
+        const summary = {
+          assetId: saved.id,
+          name: saved.name,
+          role: saved.role,
+          extractionMode: saved.extractionMode,
+          factoryName: saved.factoryName,
+          stats: saved.stats,
+          animations: saved.animations,
+          placementHints: saved.placementHints,
+          uploadPageUrl: `${baseUrl}/?tab=import`,
+        };
+        return validateResult({
+          isError: false,
+          content: [
+            {
+              type: 'text',
+              text: `Imported ${saved.role} asset "${saved.id}" (${saved.stats.meshCount} meshes, ${saved.stats.textureCount} textures, ${saved.animations.length} animation tracks). Pass "${saved.id}" to create_scene (${saved.role === 'character' ? 'characterAsset' : 'environmentAsset'}) and then call render_video.\n\n${JSON.stringify(summary, null, 2)}`,
+            },
+          ],
+          structuredContent: summary,
+        });
+      } catch (err: any) {
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `HTML asset import failed: ${err?.message || String(err)} (Browser uploader fallback: ${baseUrl}/?tab=import)`,
+            },
+          ],
+        });
+      }
     }
 
     default:

@@ -25,19 +25,21 @@ import {
   X,
   Smartphone,
 } from 'lucide-react';
-import { SceneSpec } from '../types/scene';
-import { SceneEngine, SceneEngineStats } from '../engine/SceneEngine';
+import type { SceneSpec } from '../types/scene';
+import { SceneEngine, SceneEngineStats, type ImportedAssetsBundle } from '../engine/SceneEngine';
 import { videoRecorder, VideoRecordingResult } from '../services/videoRecorder';
 import { audioSynthesizer } from '../engine/audioSynthesizer';
 
 interface McpPreviewWidgetProps {
   scene: SceneSpec;
+  importedAssets?: ImportedAssetsBundle;
   isMcpEmbed?: boolean;
   onSceneChange?: (sceneId: string) => void;
 }
 
 export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   scene,
+  importedAssets,
   isMcpEmbed = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -52,6 +54,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   const [isDockCollapsed, setIsDockCollapsed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [activeShot, setActiveShot] = useState<string>('Master');
+  const [engineError, setEngineError] = useState<string | null>(null);
   const [stats, setStats] = useState<SceneEngineStats>({
     fps: 60,
     drawCalls: 12,
@@ -72,11 +75,23 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   // Initialize Three.js SceneEngine
   useEffect(() => {
     if (!containerRef.current) return;
+    setEngineError(null);
 
-    const engine = new SceneEngine(containerRef.current, scene, (newStats) => {
-      setStats(newStats);
-      setCurrentTime(newStats.currentTime);
-    });
+    let engine: SceneEngine;
+    try {
+      engine = new SceneEngine(
+        containerRef.current,
+        scene,
+        (newStats) => {
+          setStats(newStats);
+          setCurrentTime(newStats.currentTime);
+        },
+        importedAssets
+      );
+    } catch (err: any) {
+      setEngineError(err?.message || 'Failed to initialize Three.js scene engine.');
+      return;
+    }
 
     engineRef.current = engine;
 
@@ -175,7 +190,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
       engine.dispose();
       engineRef.current = null;
     };
-  }, [scene.id]);
+  }, [scene.id, importedAssets?.character?.sourceHtmlHash, importedAssets?.environment?.sourceHtmlHash]);
 
   // Sync mute state
   useEffect(() => {
@@ -417,6 +432,19 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
         </div>
       </div>
 
+      {/* Engine initialization / missing asset error state */}
+      {engineError && (
+        <div className="absolute inset-0 z-30 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center gap-2">
+          <div className="px-3 py-1 bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-mono rounded">
+            ASSET / ENGINE ERROR
+          </div>
+          <h3 className="text-sm font-bold text-white max-w-md">{engineError}</h3>
+          <p className="text-xs text-slate-400 max-w-md">
+            Import the required HTML character or environment assets before previewing this scene.
+          </p>
+        </div>
+      )}
+
       {/* Stats overlay (Top Left below header) */}
       <div className="absolute top-14 left-3 pointer-events-none z-10 hidden md:flex items-center gap-2 bg-slate-950/70 border border-slate-800/80 px-2.5 py-1 rounded text-[11px] font-mono text-slate-400 backdrop-blur-sm">
         <Gauge className="w-3 h-3 text-cyan-400" />
@@ -425,6 +453,14 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
         <span>{stats.triangles.toLocaleString()} TRIS</span>
         <span className="text-slate-700">•</span>
         <span className="text-amber-400">{stats.activeCameraShot}</span>
+        {(scene.characterAsset || scene.environmentAsset) && (
+          <>
+            <span className="text-slate-700">•</span>
+            <span className="text-emerald-400">
+              {[scene.characterAsset, scene.environmentAsset].filter(Boolean).join(' + ')}
+            </span>
+          </>
+        )}
       </div>
 
       {/* Special Scene Context Banner for Bedroom Awakening */}

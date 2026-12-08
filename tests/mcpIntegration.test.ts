@@ -13,6 +13,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import * as THREE from 'three';
+import { composeSceneAssets } from '../src/engine/htmlAssetRuntime.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -60,17 +62,23 @@ async function runTests() {
     try {
       const detail = await fn();
       results.push({ id, name, status: 'PASSED', detail });
-      console.log(`✅ [${id}/14] ${name}: ${detail}`);
+      console.log(`✅ [${id}/20] ${name}: ${detail}`);
     } catch (err: any) {
       results.push({ id, name, status: 'FAILED', detail: err.message || String(err) });
-      console.error(`❌ [${id}/14] ${name}: ${err.stack || err.message || err}`);
+      console.error(`❌ [${id}/20] ${name}: ${err.stack || err.message || err}`);
       throw err;
     }
   }
 
   let createdSceneId = '';
+  let composedSceneId = '';
+  let inlineSceneId = '';
   let renderJobIdWebm = '';
   let renderJobIdMp4 = '';
+  const testCharId = `test-john-char-${Date.now().toString(36)}`;
+  const testEnvId = `test-house-env-${Date.now().toString(36)}`;
+  const testB64Id = `test-b64-char-${Date.now().toString(36)}`;
+  const testJsId = `test-js-env-${Date.now().toString(36)}`;
 
   // Connect official MCP Client via StreamableHTTPClientTransport
   const streamableTransport = new StreamableHTTPClientTransport(new URL(`${BASE_URL}/mcp`));
@@ -367,16 +375,403 @@ async function runTests() {
 
       return `Verified WebM (${webmBuf.length}B), MP4 1280x720+audio (${mp4Buf.length}B), and SSEClientTransport`;
     });
+
+    // Self-contained genuine standalone Three.js HTML fixtures for pipeline verification
+    const characterHtmlFixture = `<!DOCTYPE html>
+<html><head><title>Standalone Character HTML</title></head>
+<body>
+  <div id="hud">Standalone Character Viewer UI</div>
+  <script type="module">
+    import * as THREE from 'three';
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 64; canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#3b82f6';
+    ctx.fillRect(0, 0, 64, 64);
+    const shirtTex = new THREE.CanvasTexture(canvas);
+
+    const charGroup = new THREE.Group();
+    charGroup.name = 'JohnRigRoot';
+    // Deliberately offset down so Box3 min.y != 0 to test real floor alignment
+    charGroup.position.set(0, -1.5, 0);
+
+    const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.8, 0.22), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+    leftLeg.position.set(-0.15, 0.4, 0);
+    const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.8, 0.22), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
+    rightLeg.position.set(0.15, 0.4, 0);
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.7, 0.3), new THREE.MeshStandardMaterial({ map: shirtTex }));
+    torso.position.set(0, 1.15, 0);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 16), new THREE.MeshStandardMaterial({ color: 0xf1c27d }));
+    head.name = 'HeadMesh';
+    head.position.set(0, 1.72, 0);
+    const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.6, 0.16), new THREE.MeshStandardMaterial({ color: 0x3b82f6 }));
+    rightArm.name = 'RightArm';
+    rightArm.position.set(0.38, 1.15, 0);
+
+    charGroup.add(leftLeg, rightLeg, torso, head, rightArm);
+    scene.add(charGroup);
+
+    const clip = new THREE.AnimationClip('WakeUpWave', 2, [
+      new THREE.NumberKeyframeTrack('HeadMesh.rotation[x]', [0, 1, 2], [0, 0.45, 0])
+    ]);
+    const mixer = new THREE.AnimationMixer(charGroup);
+    mixer.clipAction(clip).play();
+
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+      mixer.update(dt);
+      rightArm.rotation.x = Math.sin(clock.getElapsedTime() * 3.0) * 0.7;
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body></html>`;
+
+    const environmentHtmlFixture = `<!DOCTYPE html>
+<html><head><title>House Bedroom & Tree Environment</title></head>
+<body>
+  <div id="controls-ui">Environment Controls UI</div>
+  <script type="module">
+    import * as THREE from 'three';
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#132033');
+    scene.fog = new THREE.Fog('#132033', 10, 40);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+
+    const texCanvas = document.createElement('canvas');
+    texCanvas.width = 64; texCanvas.height = 64;
+    const ctx = texCanvas.getContext('2d');
+    ctx.fillStyle = '#8b5a2b';
+    ctx.fillRect(0, 0, 64, 64);
+    const woodTex = new THREE.CanvasTexture(texCanvas);
+
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 0.2, 10),
+      new THREE.MeshStandardMaterial({ map: woodTex })
+    );
+    floor.name = 'bedroom_floor';
+    floor.position.set(0, 0.1, 0); // Floor top surface sits at y = 0.2
+
+    const bed = new THREE.Mesh(
+      new THREE.BoxGeometry(1.8, 0.5, 2.2),
+      new THREE.MeshStandardMaterial({ color: 0x334155 })
+    );
+    bed.name = 'bedroom';
+    bed.position.set(-1.5, 0.45, 0);
+
+    const trunk = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.25, 0.35, 2.4, 12),
+      new THREE.MeshStandardMaterial({ color: 0x5c4033 })
+    );
+    trunk.name = 'TreeTrunk';
+    trunk.position.set(4.0, 1.4, -3.5);
+
+    const foliage = new THREE.Mesh(
+      new THREE.SphereGeometry(1.2, 12, 12),
+      new THREE.MeshStandardMaterial({ color: 0x15803d })
+    );
+    foliage.name = 'TreeCanopy';
+    foliage.position.set(4.0, 3.0, -3.5);
+
+    const sun = new THREE.DirectionalLight(0xfff1d6, 1.6);
+    sun.position.set(6, 10, 4);
+    scene.add(floor, bed, trunk, foliage, sun);
+  </script>
+</body></html>`;
+
+    // 15. Negative asset validation & strict rejection (no silent fallback)
+    await runStep(15, 'Negative validation: reject invalid HTML & missing asset refs', async () => {
+      const badImport = await fetch(`${BASE_URL}/api/assets/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          html: '<html><body><h1>Not a Three.js file</h1></body></html>',
+          role: 'character',
+          id: 'bad-asset',
+        }),
+      });
+      assert.strictEqual(badImport.status, 400, 'Non-Three.js HTML must return HTTP 400');
+
+      const missingRefCreate = await mcpClient.callTool({
+        name: 'create_scene',
+        arguments: {
+          title: 'Should Fail Missing Asset',
+          characterAsset: 'nonexistent-john-id',
+          environmentAsset: 'nonexistent-house-id',
+        },
+      });
+      assertChatGptPydanticCompliance('create_scene:missing_asset', missingRefCreate);
+      assert.strictEqual(missingRefCreate.isError, true, 'Missing asset reference must fail explicitly with isError=true');
+      return 'Rejected non-Three.js HTML (HTTP 400) and unregistered asset references (isError=true)';
+    });
+
+    // 16. Import real standalone Three.js HTML assets via REST & MCP
+    await runStep(16, 'HTML asset import & verification (REST + MCP import_html_asset)', async () => {
+      const envRes = await fetch(`${BASE_URL}/api/assets/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: testEnvId,
+          name: 'Test House & Tree Environment',
+          role: 'environment',
+          sourceFilename: 'test-house.html',
+          html: environmentHtmlFixture,
+        }),
+      });
+      assert.strictEqual(envRes.status, 201, 'Environment HTML import must return 201');
+      const envJson = await envRes.json();
+      assert.strictEqual(envJson.asset.stats.meshCount, 4);
+      assert.strictEqual(envJson.asset.stats.textureCount, 1);
+      assert.strictEqual(envJson.asset.stats.lightCount, 1);
+
+      const charMcpRes = await mcpClient.callTool({
+        name: 'import_html_asset',
+        arguments: {
+          id: testCharId,
+          name: 'Test John Character',
+          role: 'character',
+          sourceFilename: 'test-john.html',
+          html: characterHtmlFixture,
+        },
+      });
+      assertChatGptPydanticCompliance('import_html_asset', charMcpRes);
+      assert.strictEqual(charMcpRes.isError, false);
+      const charSc = charMcpRes.structuredContent as any;
+      assert.strictEqual(charSc.stats.meshCount, 5);
+      assert.strictEqual(charSc.stats.textureCount, 1);
+      assert.strictEqual(charSc.stats.clipCount, 1);
+      assert.strictEqual(charSc.stats.hasProceduralUpdate, true);
+
+      const listAssetsRes = await mcpClient.callTool({ name: 'list_scene_assets', arguments: {} });
+      const importedIds = ((listAssetsRes.structuredContent as any).importedAssets || []).map((a: any) => a.id);
+      assert.ok(importedIds.includes(testCharId) && importedIds.includes(testEnvId));
+      return `Imported char=${testCharId} (5 meshes, 1 clip+loop) & env=${testEnvId} (4 meshes, 1 texture, 1 light)`;
+    });
+
+    // 17. Real Three.js composition, Box3 floor alignment, & animation driver verification
+    await runStep(17, 'Three.js composition, Box3 floor alignment, & animation tick/seek', async () => {
+      const charFetched = await (await fetch(`${BASE_URL}/api/assets/imported/${encodeURIComponent(testCharId)}`)).json();
+      const envFetched = await (await fetch(`${BASE_URL}/api/assets/imported/${encodeURIComponent(testEnvId)}`)).json();
+
+      const composed = composeSceneAssets(THREE, {
+        characterModule: {
+          scriptModuleCode: charFetched.asset.scriptModuleCode,
+          factoryName: charFetched.asset.factoryName,
+        },
+        environmentModule: {
+          scriptModuleCode: envFetched.asset.scriptModuleCode,
+          factoryName: envFetched.asset.factoryName,
+        },
+        characterPlacement: {
+          roomName: 'bedroom',
+          alignToFloor: true,
+        },
+      });
+
+      assert.ok(composed.environmentRoot && composed.characterRoot, 'Both roots must instantiate together');
+      assert.ok(composed.environmentMeta.background, 'Environment background must be preserved');
+      assert.ok(composed.environmentMeta.fog, 'Environment fog must be preserved');
+
+      composed.rootGroup.updateMatrixWorld(true);
+      const charWorldBox = new THREE.Box3().setFromObject(composed.characterRoot);
+      const floorTopY = envFetched.asset.placementHints.suggestedFloorY;
+      assert.ok(
+        Math.abs(charWorldBox.min.y - floorTopY) < 0.02,
+        `Character feet (${charWorldBox.min.y}) must align cleanly to bedroom floor (${floorTopY})`
+      );
+
+      const arm = composed.characterRoot.getObjectByName('RightArm')!;
+      const head = composed.characterRoot.getObjectByName('HeadMesh')!;
+      const initialArmRot = arm.rotation.x;
+      const initialHeadRot = head.rotation.x;
+
+      composed.update(0.5, 0.5);
+      assert.notStrictEqual(arm.rotation.x, initialArmRot, 'Procedural animation tick must drive RightArm rotation');
+
+      composed.seek(1.0);
+      assert.ok(Math.abs(head.rotation.x - initialHeadRot) > 0.1, 'AnimationMixer seek must drive HeadMesh clip rotation');
+
+      composed.dispose();
+      return `Composed both assets; feet aligned at y=${charWorldBox.min.y.toFixed(2)}==floor(${floorTopY}); anim tick+seek verified`;
+    });
+
+    // 18. End-to-end MCP create_scene, preview, export, and render with imported assets
+    await runStep(18, 'MCP composed scene create, preview, export, & render resolution', async () => {
+      const createRes = await mcpClient.callTool({
+        name: 'create_scene',
+        arguments: {
+          title: 'John Wakes Up Composed Integration Test',
+          description: 'Composed scene using imported characterAsset and environmentAsset',
+          duration: 3,
+          environment: 'dawn',
+          characterAsset: testCharId,
+          environmentAsset: testEnvId,
+          animationClip: 'WakeUpWave',
+          characterPlacement: { roomName: 'bedroom', alignToFloor: true },
+        },
+      });
+      assertChatGptPydanticCompliance('create_scene:composed', createRes);
+      assert.strictEqual(createRes.isError, false);
+      const sc = createRes.structuredContent as any;
+      composedSceneId = sc.sceneId;
+      assert.strictEqual(sc.characterAsset, testCharId);
+      assert.strictEqual(sc.environmentAsset, testEnvId);
+
+      const sceneApi = await (await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(composedSceneId)}`)).json();
+      assert.strictEqual(sceneApi.missingAssets.length, 0);
+      assert.strictEqual(sceneApi.importedAssets.character.id, testCharId);
+      assert.strictEqual(sceneApi.importedAssets.environment.id, testEnvId);
+
+      const previewRes = await mcpClient.callTool({
+        name: 'preview_scene',
+        arguments: { sceneId: composedSceneId },
+      });
+      assertChatGptPydanticCompliance('preview_scene:composed', previewRes);
+      assert.strictEqual(previewRes.isError, false);
+
+      const exportHtml = await (await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(composedSceneId)}/export?format=html_standalone`)).text();
+      assert.ok(exportHtml.includes('JohnRigRoot') && exportHtml.includes('bedroom_floor'), 'Exported HTML must bundle real imported asset modules');
+
+      const renderRes = await mcpClient.callTool({
+        name: 'render_video',
+        arguments: { sceneId: composedSceneId, format: 'mp4', aspectRatio: '16:9', fps: 12 },
+      });
+      assertChatGptPydanticCompliance('render_video:composed', renderRes);
+      assert.strictEqual(renderRes.isError, false);
+      const composedJobId = (renderRes.structuredContent as any).jobId;
+      assert.ok(composedJobId);
+
+      // Poll composed 3D scene video render to completion and verify non-uniform rendered 3D frame
+      let composedFinal: any;
+      for (let i = 0; i < 60; i++) {
+        const statusRes = await mcpClient.callTool({
+          name: 'get_render_status',
+          arguments: { jobId: composedJobId },
+        });
+        assertChatGptPydanticCompliance('get_render_status:composed', statusRes);
+        const scStatus = statusRes.structuredContent as any;
+        if (scStatus.status === 'completed' || scStatus.status === 'failed') {
+          composedFinal = scStatus;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      assert.strictEqual(composedFinal?.status, 'completed', `Composed MP4 failed: ${composedFinal?.error}`);
+
+      const dlComposed = await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(composedSceneId)}/video-download?jobId=${encodeURIComponent(composedJobId)}`);
+      assert.strictEqual(dlComposed.status, 200);
+      const composedMp4Buf = Buffer.from(await dlComposed.arrayBuffer());
+      const tmpComposedMp4 = path.join(os.tmpdir(), `verify-composed-${composedJobId}.mp4`);
+      fs.writeFileSync(tmpComposedMp4, composedMp4Buf);
+      const { stdout: frameHexBuf } = await execFileAsync(
+        'ffmpeg',
+        ['-v', 'error', '-ss', '1.0', '-i', tmpComposedMp4, '-vframes', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+        { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 }
+      );
+      fs.unlinkSync(tmpComposedMp4);
+      const frameBytes = frameHexBuf as unknown as Buffer;
+      assert.ok(frameBytes.length > 1000, 'Extracted frame must contain pixels');
+      const uniqueColors = new Set<string>();
+      for (let p = 0; p < frameBytes.length; p += 36) {
+        uniqueColors.add(`${frameBytes[p] >> 3},${frameBytes[p + 1] >> 3},${frameBytes[p + 2] >> 3}`);
+      }
+      assert.ok(
+        uniqueColors.size >= 8,
+        `Composed 3D render must contain diverse shaded 3D colors (found ${uniqueColors.size})`
+      );
+
+      return `Composed scene=${composedSceneId}, bundled export (${exportHtml.length}B), & verified 3D MP4 (${composedMp4Buf.length}B, ${uniqueColors.size} color buckets)`;
+    });
+
+    // 19. ChatGPT upload formats (htmlBase64, jsCode, and /mnt/data path rejection)
+    await runStep(19, 'ChatGPT upload formats (base64, jsCode, & sandbox path rejection)', async () => {
+      const mntReject = await mcpClient.callTool({
+        name: 'import_html_asset',
+        arguments: {
+          role: 'character',
+          html: '/mnt/data/John(1).html',
+        },
+      });
+      assertChatGptPydanticCompliance('import_html_asset:mnt_reject', mntReject);
+      assert.strictEqual(mntReject.isError, true, 'Sandbox path /mnt/data/... must be rejected with instructions');
+
+      const b64Html = Buffer.from(characterHtmlFixture, 'utf8').toString('base64');
+      const b64Res = await mcpClient.callTool({
+        name: 'import_html_asset',
+        arguments: {
+          id: testB64Id,
+          role: 'character',
+          sourceFilename: 'John(1).html',
+          htmlBase64: b64Html,
+        },
+      });
+      assertChatGptPydanticCompliance('import_html_asset:base64', b64Res);
+      assert.strictEqual(b64Res.isError, false);
+      assert.strictEqual((b64Res.structuredContent as any).assetId, testB64Id);
+
+      const jsMatch = environmentHtmlFixture.match(/<script[^>]*>([\s\S]*?)<\/script>/i);
+      assert.ok(jsMatch?.[1]);
+      const jsRes = await fetch(`${BASE_URL}/api/assets/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: testJsId,
+          role: 'environment',
+          sourceFilename: 'house.js',
+          jsCode: jsMatch[1],
+        }),
+      });
+      assert.strictEqual(jsRes.status, 201);
+      return `Rejected /mnt/data path; verified htmlBase64 (${testB64Id}) & jsCode (${testJsId})`;
+    });
+
+    // 20. Inline characterHtml + environmentHtml directly inside create_scene
+    await runStep(20, 'Inline characterHtml & environmentHtml auto-import in create_scene', async () => {
+      const inlineRes = await mcpClient.callTool({
+        name: 'create_scene',
+        arguments: {
+          title: 'Inline Upload Scene',
+          description: 'Created directly from ChatGPT-passed inline HTML sources',
+          duration: 3,
+          environment: 'dawn',
+          characterHtml: characterHtmlFixture,
+          environmentHtml: environmentHtmlFixture,
+        },
+      });
+      assertChatGptPydanticCompliance('create_scene:inline_html', inlineRes);
+      assert.strictEqual(inlineRes.isError, false);
+      const sc = inlineRes.structuredContent as any;
+      inlineSceneId = sc.sceneId;
+      assert.strictEqual(sc.characterAsset, 'john-character');
+      assert.strictEqual(sc.environmentAsset, 'house-environment');
+      return `Auto-imported john-character & house-environment into scene=${inlineSceneId}`;
+    });
   } finally {
     await mcpClient.close().catch(() => {});
-    if (createdSceneId) {
-      await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(createdSceneId)}`, {
+    for (const sid of [createdSceneId, composedSceneId, inlineSceneId]) {
+      if (sid) {
+        await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(sid)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+    }
+    for (const aid of [testCharId, testEnvId, testB64Id, testJsId, 'john-character', 'house-environment']) {
+      await fetch(`${BASE_URL}/api/assets/imported/${encodeURIComponent(aid)}`, {
         method: 'DELETE',
       }).catch(() => {});
     }
   }
 
-  console.log('\n🎉 ALL 14 END-TO-END MCP INTEGRATION TESTS PASSED!');
+  console.log('\n🎉 ALL 20 END-TO-END MCP INTEGRATION TESTS PASSED!');
 }
 
 runTests().catch((err) => {

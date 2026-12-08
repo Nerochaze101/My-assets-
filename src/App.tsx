@@ -9,22 +9,20 @@ import {
   Bot,
   Layers,
   Server,
-  FileCode,
-  Sparkles,
-  ExternalLink,
   Plus,
   Compass,
-  CheckCircle2,
-  Sliders,
-  Film,
+  Upload,
+  ExternalLink,
 } from 'lucide-react';
-import { SceneSpec } from './types/scene';
+import type { SceneSpec } from './types/scene';
+import type { ImportedAssetsBundle } from './engine/SceneEngine';
 import { DEFAULT_SCENES } from './server/defaultScenes';
 import { McpPreviewWidget } from './components/McpPreviewWidget';
 import { ChatGptSimulator } from './components/ChatGptSimulator';
 import { McpConnectionGuide } from './components/McpConnectionGuide';
 import { McpTestSuite } from './components/McpTestSuite';
 import { SceneInspector } from './components/SceneInspector';
+import { AssetImportPanel } from './components/AssetImportPanel';
 import { EmbedPreview } from './pages/EmbedPreview';
 
 export default function App() {
@@ -39,10 +37,17 @@ export default function App() {
   }
 
   // Main Studio State
-  const [activeTab, setActiveTab] = useState<'studio' | 'chatgpt' | 'tests' | 'guide'>('studio');
+  const initialTab = (() => {
+    if (typeof window === 'undefined') return 'studio' as const;
+    const t = new URLSearchParams(window.location.search).get('tab');
+    if (t === 'import' || t === 'chatgpt' || t === 'tests' || t === 'guide') return t;
+    return 'studio' as const;
+  })();
+  const [activeTab, setActiveTab] = useState<'studio' | 'import' | 'chatgpt' | 'tests' | 'guide'>(initialTab);
   const [scenes, setScenes] = useState<SceneSpec[]>(DEFAULT_SCENES);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('bedroom-wakeup');
-  const [serverOnline, setServerOnline] = useState<boolean>(true);
+  const [importedAssetsMap, setImportedAssetsMap] = useState<Record<string, ImportedAssetsBundle>>({});
+  const [_serverOnline, setServerOnline] = useState<boolean>(true);
 
   // Load scenes from server API
   useEffect(() => {
@@ -68,6 +73,24 @@ export default function App() {
   }, []);
 
   const currentScene = scenes.find((s) => s.id === selectedSceneId) || scenes[0];
+
+  // Hydrate imported assets when selecting a composed scene
+  useEffect(() => {
+    if (!currentScene || (!currentScene.characterAsset && !currentScene.environmentAsset)) return;
+    if (importedAssetsMap[currentScene.id]) return;
+
+    fetch(`/api/scenes/${encodeURIComponent(currentScene.id)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.importedAssets) {
+          setImportedAssetsMap((prev) => ({
+            ...prev,
+            [currentScene.id]: data.importedAssets,
+          }));
+        }
+      })
+      .catch(() => {});
+  }, [currentScene?.id, currentScene?.characterAsset, currentScene?.environmentAsset, importedAssetsMap]);
 
   const handleUpdateScene = (updates: Partial<SceneSpec>) => {
     setScenes((prev) =>
@@ -156,7 +179,7 @@ export default function App() {
               </h1>
               <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                MCP 2024-11-05
+                MCP 2025-11-25
               </span>
             </div>
           </div>
@@ -174,6 +197,18 @@ export default function App() {
           >
             <Compass className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">3D Studio</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('import')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              activeTab === 'import'
+                ? 'bg-cyan-500/20 text-cyan-300 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Import HTML</span>
           </button>
 
           <button
@@ -268,6 +303,7 @@ export default function App() {
                 <McpPreviewWidget
                   key={currentScene.id}
                   scene={currentScene}
+                  importedAssets={importedAssetsMap[currentScene.id]}
                   onSceneChange={(id) => setSelectedSceneId(id)}
                 />
               </div>
@@ -281,6 +317,22 @@ export default function App() {
                 onUpdateScene={handleUpdateScene}
               />
             </div>
+          </div>
+        )}
+
+        {activeTab === 'import' && (
+          <div className="h-full w-full overflow-y-auto">
+            <AssetImportPanel
+              onSceneComposed={(newScene, assetsBundle) => {
+                setScenes((prev) => [newScene, ...prev]);
+                setImportedAssetsMap((prev) => ({
+                  ...prev,
+                  [newScene.id]: assetsBundle,
+                }));
+                setSelectedSceneId(newScene.id);
+                setActiveTab('studio');
+              }}
+            />
           </div>
         )}
 

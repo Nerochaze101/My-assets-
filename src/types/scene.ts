@@ -68,6 +68,51 @@ export interface AudioSpec {
   description?: string;
 }
 
+export type ImportedAssetRole = 'character' | 'environment' | 'prop';
+
+export interface ImportedAssetAnimation {
+  name: string;
+  duration: number;
+  source: 'clip' | 'procedural';
+}
+
+export interface ImportedAsset {
+  id: string;
+  name: string;
+  role: ImportedAssetRole;
+  sourceFilename: string;
+  sourceHtmlHash: string;
+  sourceSizeBytes: number;
+  extractionMode: 'exported_factory' | 'html_script_adapter';
+  factoryName: string;
+  scriptModuleCode: string;
+  animations: ImportedAssetAnimation[];
+  placementHints?: {
+    boundsSize: [number, number, number];
+    boundsMinY: number;
+    suggestedFloorY?: number;
+    suggestedSpawnPosition?: [number, number, number];
+  };
+  stats: {
+    meshCount: number;
+    lightCount: number;
+    textureCount: number;
+    clipCount: number;
+    hasProceduralUpdate: boolean;
+  };
+  warnings?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CharacterPlacement {
+  position?: [number, number, number];
+  rotationY?: number;
+  scale?: number;
+  roomName?: string;
+  alignToFloor?: boolean;
+}
+
 export interface SceneSpec {
   id: string;
   title: string;
@@ -75,6 +120,10 @@ export interface SceneSpec {
   duration: number; // in seconds
   fps: number;
   environment: 'studio' | 'night' | 'sunset' | 'cyberpunk' | 'dawn' | 'space';
+  characterAsset?: string;
+  environmentAsset?: string;
+  characterPlacement?: CharacterPlacement;
+  animationClip?: string;
   background: {
     color: string;
     fog?: {

@@ -11,8 +11,10 @@ import type {
   RenderJob,
   MCPAppPreviewResource,
   SceneControlState,
+  ImportedAsset,
 } from '../types/scene.ts';
 import { DEFAULT_SCENES } from './defaultScenes.ts';
+import { assetStore } from './assetStore.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
 const SCENES_FILE = path.join(DATA_DIR, 'scenes.json');
@@ -85,6 +87,8 @@ class SceneStore {
         : `scene-${slug}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
 
+    const hasImportedAssets = Boolean(spec.characterAsset || spec.environmentAsset);
+
     const fullScene: SceneSpec = {
       id,
       title: spec.title || 'Untitled 3D Scene',
@@ -92,6 +96,10 @@ class SceneStore {
       duration: Math.max(1, Math.min(Number(spec.duration) || 8, 120)),
       fps: Math.max(15, Math.min(Number(spec.fps) || 30, 60)),
       environment: spec.environment || 'studio',
+      characterAsset: spec.characterAsset,
+      environmentAsset: spec.environmentAsset,
+      characterPlacement: spec.characterPlacement,
+      animationClip: spec.animationClip,
       background: spec.background || { color: '#0f172a' },
       camera: spec.camera || {
         type: 'perspective',
@@ -102,50 +110,70 @@ class SceneStore {
       lights:
         spec.lights && spec.lights.length > 0
           ? spec.lights
-          : [
-              {
-                id: 'dir-light',
-                type: 'directional',
-                color: '#ffffff',
-                intensity: 2.0,
-                position: [5, 6, 4],
-                castShadow: true,
-              },
-              {
-                id: 'hemi-light',
-                type: 'hemisphere',
-                color: '#e2e8f0',
-                groundColor: '#334155',
-                intensity: 1.0,
-              },
-            ],
+          : hasImportedAssets
+            ? [
+                {
+                  id: 'dir-light',
+                  type: 'directional',
+                  color: '#fff7ed',
+                  intensity: 1.8,
+                  position: [6, 9, 5],
+                  castShadow: true,
+                },
+                {
+                  id: 'hemi-light',
+                  type: 'hemisphere',
+                  color: '#dbeafe',
+                  groundColor: '#1e293b',
+                  intensity: 0.9,
+                },
+              ]
+            : [
+                {
+                  id: 'dir-light',
+                  type: 'directional',
+                  color: '#ffffff',
+                  intensity: 2.0,
+                  position: [5, 6, 4],
+                  castShadow: true,
+                },
+                {
+                  id: 'hemi-light',
+                  type: 'hemisphere',
+                  color: '#e2e8f0',
+                  groundColor: '#334155',
+                  intensity: 1.0,
+                },
+              ],
       objects:
         spec.objects && spec.objects.length > 0
           ? spec.objects
-          : [
-              {
-                id: 'ground',
-                name: 'Ground Plane',
-                type: 'mesh',
-                geometry: { shape: 'plane', args: [10, 10] },
-                material: { color: '#1e293b', roughness: 0.6 },
-                position: [0, 0, 0],
-                rotation: [-Math.PI / 2, 0, 0],
-                scale: [1, 1, 1],
-                receiveShadow: true,
-              },
-              {
-                id: 'hero-subject',
-                name: 'Hero Subject',
-                type: 'mesh',
-                geometry: { shape: 'box', args: [1.2, 1.2, 1.2] },
-                material: { color: '#38bdf8', roughness: 0.3, metalness: 0.6 },
-                position: [0, 0.6, 0],
-                rotation: [0, 0.4, 0],
-                scale: [1, 1, 1],
-                castShadow: true,
-              },
-            ],
+          : hasImportedAssets
+            ? []
+            : [
+                {
+                  id: 'ground',
+                  name: 'Ground Plane',
+                  type: 'mesh',
+                  geometry: { shape: 'plane', args: [10, 10] },
+                  material: { color: '#1e293b', roughness: 0.6 },
+                  position: [0, 0, 0],
+                  rotation: [-Math.PI / 2, 0, 0],
+                  scale: [1, 1, 1],
+                  receiveShadow: true,
+                },
+                {
+                  id: 'hero-subject',
+                  name: 'Hero Subject',
+                  type: 'mesh',
+                  geometry: { shape: 'box', args: [1.2, 1.2, 1.2] },
+                  material: { color: '#38bdf8', roughness: 0.3, metalness: 0.6 },
+                  position: [0, 0.6, 0],
+                  rotation: [0, 0.4, 0],
+                  scale: [1, 1, 1],
+                  castShadow: true,
+                },
+              ],
       animations: spec.animations || [],
       audio: spec.audio,
       customJsCode: spec.customJsCode,
@@ -156,6 +184,30 @@ class SceneStore {
     this.scenes.set(id, fullScene);
     this.saveToDisk();
     return fullScene;
+  }
+
+  public resolveSceneAssets(scene: SceneSpec): {
+    character?: ImportedAsset;
+    environment?: ImportedAsset;
+    missing: string[];
+  } {
+    const missing: string[] = [];
+    let character: ImportedAsset | undefined;
+    let environment: ImportedAsset | undefined;
+
+    if (scene.characterAsset) {
+      character = assetStore.getAsset(scene.characterAsset);
+      if (!character) {
+        missing.push(`characterAsset "${scene.characterAsset}" is not registered`);
+      }
+    }
+    if (scene.environmentAsset) {
+      environment = assetStore.getAsset(scene.environmentAsset);
+      if (!environment) {
+        missing.push(`environmentAsset "${scene.environmentAsset}" is not registered`);
+      }
+    }
+    return { character, environment, missing };
   }
 
   public updateScene(id: string, updates: Partial<SceneSpec>): SceneSpec | undefined {

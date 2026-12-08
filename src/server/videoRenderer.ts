@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type { RenderJob, SceneSpec } from '../types/scene.ts';
 import { sceneStore } from './sceneStore.ts';
+import { ThreeSoftwareSceneRenderer } from './threeSoftwareRasterizer.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -49,7 +50,7 @@ function escapeDrawtext(text: string): string {
 }
 
 /**
- * Starts an asynchronous server-side video render job using FFmpeg when available.
+ * Starts an asynchronous server-side video render job using FFmpeg + headless Three.js 3D rasterizer.
  * If FFmpeg is unavailable, truthfully marks the job as `requires_client_capture`
  * so the client WebGL VideoRecorder handles capture without faking server output.
  */
@@ -88,13 +89,13 @@ export async function startServerVideoRender(job: RenderJob, scene: SceneSpec): 
 
   sceneStore.updateRenderJob(job.id, {
     status: 'rendering',
-    progress: 15,
+    progress: 10,
     encoder: 'ffmpeg',
     actualFormat: targetFormat,
     fallbackReason,
   });
 
-  // Launch async render without blocking tool invocation
+  // Launch async 3D render without blocking tool invocation
   void runFfmpegRender(job, scene, targetFormat, caps.encoders);
 
   return sceneStore.getRenderJob(job.id) || job;
@@ -109,41 +110,35 @@ async function runFfmpegRender(
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nch-render-'));
   const ext = targetFormat;
   const outFile = path.join(tmpDir, `${job.id}.${ext}`);
+  let rasterizer: ThreeSoftwareSceneRenderer | null = null;
 
   try {
-    sceneStore.updateRenderJob(job.id, { progress: 35 });
+    sceneStore.updateRenderJob(job.id, { progress: 18 });
 
     const { width, height } = job.resolution;
     const duration = Math.max(1, Math.min(scene.duration || 5, 30));
     const fps = Math.max(15, Math.min(job.fps || 30, 60));
-    const bgColor = (scene.background?.color || '#0d111a').replace('#', '0x');
+    const renderFps = Math.min(fps, 20);
+
+    // Compute balanced internal 3D raster dimensions (even width/height) and upscale cleanly via FFmpeg
+    const scaleDown = Math.max(1, Math.max(width / 480, height / 480));
+    const renderW = Math.max(240, Math.round(width / scaleDown / 2) * 2);
+    const renderH = Math.max(240, Math.round(height / scaleDown / 2) * 2);
+    const totalFrames = Math.max(1, Math.round(duration * renderFps));
+
+    const resolvedAssets = sceneStore.resolveSceneAssets(scene);
+    rasterizer = new ThreeSoftwareSceneRenderer(scene, renderW, renderH, {
+      character: resolvedAssets.character,
+      environment: resolvedAssets.environment,
+    });
 
     const titleText = escapeDrawtext(scene.title);
-    const envText = escapeDrawtext(`Env: ${scene.environment} | ${width}x${height} @ ${fps}fps`);
     const triggerTime = scene.audio?.triggerTime ?? 3.0;
+    const progressBar = `drawbox=x='w*(t/${duration}-1)':y=h-6:w=${width}:h=6:color=0x22d3ee:t=fill`;
+    const headerOverlay = `drawtext=text='${titleText}':fontcolor=white@0.85:fontsize=${Math.round(height * 0.032)}:x=24:y=22`;
+    const vf = `scale=${width}:${height}:flags=bicubic,${headerOverlay},${progressBar}`;
 
-    // Build FFmpeg filtergraph that renders an animated scene timeline, camera shot markers,
-    // moving animated element reflecting scene timeline progress, and synchronized audio
-    const shotFilters = (scene.camera.shots || [])
-      .map((shot, idx) => {
-        const start = shot.time;
-        if (start >= duration) return '';
-        const rawEnd = idx + 1 < (scene.camera.shots?.length || 0) ? scene.camera.shots![idx + 1].time : duration;
-        const end = Math.min(duration, Math.max(start + 0.1, rawEnd));
-        return `drawbox=x=20:y=${height - 64}:w=${Math.max(200, width - 40)}:h=38:color=0x0f172a@0.8:t=fill:enable='between(t,${start},${end})',drawtext=text='CAM\\: ${escapeDrawtext(shot.name)}':fontcolor=0x38bdf8:fontsize=${Math.round(height * 0.028)}:x=36:y=${height - 54}:enable='between(t,${start},${end})'`;
-      })
-      .filter(Boolean)
-      .join(',');
-
-    const animatedSubjectBox = `drawbox=x='(w-120)*(t/${duration})':y='h/2-60+40*sin(t*3)':w=120:h=120:color=0x38bdf8@0.85:t=fill`;
-    const progressBar = `drawbox=x='w*(t/${duration}-1)':y=h-8:w=${width}:h=8:color=0x22d3ee:t=fill`;
-    const headerOverlay = `drawtext=text='${titleText}':fontcolor=white:fontsize=${Math.round(height * 0.04)}:x=32:y=32,drawtext=text='${envText}':fontcolor=0x94a3b8:fontsize=${Math.round(height * 0.025)}:x=32:y=${32 + Math.round(height * 0.05)}`;
-
-    const vf = [animatedSubjectBox, headerOverlay, shotFilters, progressBar]
-      .filter(Boolean)
-      .join(',');
-
-    // Synthesize audio matching scene.audio (e.g. ringtone chime at triggerTime)
+    // Synthesize audio matching scene.audio
     const audioFilter =
       scene.audio?.type === 'ringtone'
         ? `sine=frequency=523.25:duration=${duration},volume='if(gte(t,${triggerTime}),0.35*abs(sin(t*8)),0.02)':eval=frame`
@@ -151,8 +146,11 @@ async function runFfmpegRender(
 
     const args: string[] = [
       '-y',
-      '-f', 'lavfi',
-      '-i', `color=c=${bgColor}:s=${width}x${height}:r=${fps}:d=${duration}`,
+      '-f', 'rawvideo',
+      '-pixel_format', 'rgba',
+      '-video_size', `${renderW}x${renderH}`,
+      '-framerate', String(renderFps),
+      '-i', 'pipe:0',
       '-f', 'lavfi',
       '-i', audioFilter,
       '-vf', vf,
@@ -171,7 +169,8 @@ async function runFfmpegRender(
     } else {
       args.push(
         '-c:v', encoders.vp8 ? 'libvpx' : 'libvpx-vp9',
-        '-b:v', '1M',
+        '-pix_fmt', 'yuv420p',
+        '-b:v', '1200k',
         '-deadline', 'realtime',
         '-cpu-used', '8',
         '-c:a', encoders.opus ? 'libopus' : 'libvorbis'
@@ -180,8 +179,69 @@ async function runFfmpegRender(
 
     args.push(outFile);
 
-    sceneStore.updateRenderJob(job.id, { progress: 65 });
-    await execFileAsync('ffmpeg', args, { timeout: 60000 });
+    await new Promise<void>((resolve, reject) => {
+      const ff = spawn('ffmpeg', args, { stdio: ['pipe', 'ignore', 'pipe'] });
+      let stderrTail = '';
+      let finished = false;
+      ff.stderr.on('data', (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString()).slice(-1500);
+      });
+      ff.stdin.on('error', (err: NodeJS.ErrnoException) => {
+        if (err.code !== 'EPIPE' && !finished) {
+          finished = true;
+          reject(err);
+        }
+      });
+      ff.on('error', (err) => {
+        if (!finished) {
+          finished = true;
+          reject(err);
+        }
+      });
+      ff.on('close', (code) => {
+        if (finished) return;
+        finished = true;
+        if (code === 0) resolve();
+        else reject(new Error(`FFmpeg exited with code ${code}: ${stderrTail}`));
+      });
+
+      const dt = 1 / renderFps;
+      let frameIdx = 0;
+
+      const writeNext = () => {
+        try {
+          if (finished || ff.stdin.destroyed || ff.stdin.writableEnded) return;
+          if (frameIdx >= totalFrames) {
+            ff.stdin.end();
+            return;
+          }
+
+          const t = (frameIdx / totalFrames) * duration;
+          const frameBytes = rasterizer!.renderFrame(t, dt, frameIdx);
+          frameIdx += 1;
+
+          if (frameIdx % Math.max(1, Math.floor(totalFrames / 8)) === 0) {
+            const pct = 20 + Math.round((frameIdx / totalFrames) * 70);
+            sceneStore.updateRenderJob(job.id, { progress: Math.min(92, pct) });
+          }
+
+          const canContinue = ff.stdin.write(frameBytes);
+          if (canContinue) {
+            setImmediate(writeNext);
+          } else {
+            ff.stdin.once('drain', writeNext);
+          }
+        } catch (err) {
+          if (!finished) {
+            finished = true;
+            try { ff.kill('SIGKILL'); } catch {}
+            reject(err);
+          }
+        }
+      };
+
+      setImmediate(writeNext);
+    });
 
     const buffer = fs.readFileSync(outFile);
     const mimeType = targetFormat === 'mp4' ? 'video/mp4' : 'video/webm';
@@ -199,9 +259,13 @@ async function runFfmpegRender(
     sceneStore.updateRenderJob(job.id, {
       status: 'failed',
       progress: 0,
-      error: err?.message || 'FFmpeg video encoding failed',
+      error: err?.message || 'FFmpeg 3D video encoding failed',
     });
   } finally {
+    if (rasterizer) {
+      rasterizer.dispose();
+      rasterizer = null;
+    }
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {

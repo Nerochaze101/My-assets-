@@ -4,13 +4,62 @@
  */
 
 import * as THREE from 'three';
-import { ObjectSpec } from '../types/scene';
+import type { ObjectSpec } from '../types/scene.ts';
+
+function createOffscreenCanvas(width = 512, height = 512): any {
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    return c;
+  }
+  const rgba = new Uint8ClampedArray(128 * 128 * 4);
+  const ctx: any = {
+    fillStyle: '#334155',
+    strokeStyle: '#1e293b',
+    lineWidth: 1,
+    font: '16px sans-serif',
+    textAlign: 'left',
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      const hex = String(ctx.fillStyle || '#334155');
+      let r = 80, g = 90, b = 110;
+      if (hex.startsWith('#') && hex.length >= 7) {
+        r = parseInt(hex.slice(1, 3), 16) || 0;
+        g = parseInt(hex.slice(3, 5), 16) || 0;
+        b = parseInt(hex.slice(5, 7), 16) || 0;
+      }
+      const x0 = Math.max(0, Math.floor((x / width) * 128));
+      const y0 = Math.max(0, Math.floor((y / height) * 128));
+      const x1 = Math.min(128, Math.ceil(((x + w) / width) * 128));
+      const y1 = Math.min(128, Math.ceil(((y + h) / height) * 128));
+      for (let py = y0; py < y1; py++) {
+        for (let px = x0; px < x1; px++) {
+          const i = (py * 128 + px) * 4;
+          rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+        }
+      }
+    },
+    beginPath: () => {},
+    moveTo: () => {},
+    bezierCurveTo: () => {},
+    stroke: () => {},
+    arc: () => {},
+    fill: () => {},
+    fillText: () => {},
+  };
+  return {
+    width: 128,
+    height: 128,
+    __rgbaW: 128,
+    __rgbaH: 128,
+    __rgbaBuffer: rgba,
+    getContext: () => ctx,
+  };
+}
 
 // Texture generator for procedural wood, canvas, and asphalt
 export function createProceduralCanvasTexture(type: 'wood' | 'fabric' | 'screen' | 'rain-asphalt'): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  const canvas = createOffscreenCanvas(512, 512);
   const ctx = canvas.getContext('2d')!;
 
   if (type === 'wood') {

@@ -19,6 +19,7 @@ import {
   readMcpResource,
 } from './src/server/mcpServer.ts';
 import { sceneStore } from './src/server/sceneStore.ts';
+import { assetStore } from './src/server/assetStore.ts';
 import { startServerVideoRender, checkFfmpegCapabilities } from './src/server/videoRenderer.ts';
 import { validateAndSanitizeSceneSpec } from './src/sandbox/sandboxSecurity.ts';
 
@@ -384,7 +385,16 @@ app.get('/api/scenes', (_req: Request, res: Response) => {
 app.get('/api/scenes/:id', (req: Request, res: Response) => {
   const scene = sceneStore.getScene(req.params.id);
   if (!scene) return res.status(404).json({ error: 'Scene not found' });
-  res.json({ scene, controlState: sceneStore.getControlState(scene.id) });
+  const resolved = sceneStore.resolveSceneAssets(scene);
+  res.json({
+    scene,
+    controlState: sceneStore.getControlState(scene.id),
+    importedAssets: {
+      character: resolved.character || null,
+      environment: resolved.environment || null,
+    },
+    missingAssets: resolved.missing,
+  });
 });
 
 app.post('/api/scenes', (req: Request, res: Response) => {
@@ -392,7 +402,18 @@ app.post('/api/scenes', (req: Request, res: Response) => {
   if (!validation.isValid || !validation.sanitizedSpec) {
     return res.status(400).json({ error: validation.errors.join('; ') });
   }
-  const scene = sceneStore.createScene(validation.sanitizedSpec);
+  const spec = validation.sanitizedSpec;
+  if (spec.characterAsset && !assetStore.getAsset(spec.characterAsset)) {
+    return res.status(400).json({
+      error: `Character asset "${spec.characterAsset}" is not registered. Import it first via POST /api/assets/import.`,
+    });
+  }
+  if (spec.environmentAsset && !assetStore.getAsset(spec.environmentAsset)) {
+    return res.status(400).json({
+      error: `Environment asset "${spec.environmentAsset}" is not registered. Import it first via POST /api/assets/import.`,
+    });
+  }
+  const scene = sceneStore.createScene(spec);
   const baseUrl = getBaseUrl(req);
   const preview = sceneStore.getPreviewResource(scene.id, baseUrl);
   res.status(201).json({ scene, preview });
@@ -465,6 +486,11 @@ app.post('/api/scenes/:id/render-video', async (req: Request, res: Response) => 
   const scene = sceneStore.getScene(req.params.id);
   if (!scene) return res.status(404).json({ error: 'Scene not found' });
 
+  const resolved = sceneStore.resolveSceneAssets(scene);
+  if (resolved.missing.length > 0) {
+    return res.status(400).json({ error: `Cannot render scene: ${resolved.missing.join('; ')}` });
+  }
+
   const job = sceneStore.createRenderJob(scene.id, req.body || {});
   if (!job) return res.status(404).json({ error: 'Scene not found' });
 
@@ -533,13 +559,59 @@ app.get('/api/scenes/:id/video-download', (req: Request, res: Response) => {
 });
 
 app.get('/api/assets', (_req: Request, res: Response) => {
-  res.json(sceneStore.getAssetCatalog());
+  res.json({
+    ...sceneStore.getAssetCatalog(),
+    importedAssets: assetStore.getAllAssets(false),
+  });
+});
+
+app.get('/api/assets/imported', (req: Request, res: Response) => {
+  const includeCode = req.query.includeCode === 'true';
+  res.json({ assets: assetStore.getAllAssets(includeCode) });
+});
+
+app.get('/api/assets/imported/:id', (req: Request, res: Response) => {
+  const asset = assetStore.getAsset(req.params.id);
+  if (!asset) return res.status(404).json({ error: `Imported asset not found: "${req.params.id}"` });
+  res.json({ asset });
+});
+
+app.post('/api/assets/import', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const role = body.role;
+    if (role !== 'character' && role !== 'environment' && role !== 'prop') {
+      return res.status(400).json({ error: 'Invalid role: must be "character", "environment", or "prop".' });
+    }
+    const asset = assetStore.importHtmlAsset({
+      html: body.html,
+      jsCode: body.jsCode,
+      htmlBase64: body.htmlBase64,
+      id: body.id,
+      name: body.name,
+      role,
+      sourceFilename: body.sourceFilename,
+    });
+    res.status(201).json({ asset });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'HTML asset import failed' });
+  }
+});
+
+app.delete('/api/assets/imported/:id', (req: Request, res: Response) => {
+  const ok = assetStore.deleteAsset(req.params.id);
+  res.json({ success: ok });
 });
 
 // Scene Export endpoint (HTML standalone, Three.js JS source, JSON)
 app.get('/api/scenes/:id/export', (req: Request, res: Response) => {
   const scene = sceneStore.getScene(req.params.id);
   if (!scene) return res.status(404).send('Scene not found');
+
+  const resolvedAssets = sceneStore.resolveSceneAssets(scene);
+  if (resolvedAssets.missing.length > 0) {
+    return res.status(400).json({ error: `Cannot export scene: ${resolvedAssets.missing.join('; ')}` });
+  }
 
   const format = String(req.query.format || 'html_standalone');
 
@@ -548,6 +620,91 @@ app.get('/api/scenes/:id/export', (req: Request, res: Response) => {
     res.setHeader('Content-Disposition', `attachment; filename="${scene.id}.json"`);
     return res.json(scene);
   }
+
+  const importedModulesPayload = {
+    character: resolvedAssets.character
+      ? {
+          id: resolvedAssets.character.id,
+          factoryName: resolvedAssets.character.factoryName,
+          scriptModuleCode: resolvedAssets.character.scriptModuleCode,
+        }
+      : null,
+    environment: resolvedAssets.environment
+      ? {
+          id: resolvedAssets.environment.id,
+          factoryName: resolvedAssets.environment.factoryName,
+          scriptModuleCode: resolvedAssets.environment.scriptModuleCode,
+        }
+      : null,
+  };
+
+  const inlineAssetRunnerJs = `
+function runImportedAssetInScene(THREE, hostRenderer, mod) {
+  const clockState = { delta: 0.016, elapsed: 0 };
+  const mixers = [];
+  const clips = [];
+  const rafs = [];
+  let primaryScene = null;
+  class VScene extends THREE.Group {
+    constructor() { super(); this.isScene = true; this.background = null; this.fog = null; if (!primaryScene) primaryScene = this; }
+  }
+  class VRenderer {
+    constructor() { this.domElement = document.createElement('canvas'); this.shadowMap = { enabled: true }; this.capabilities = hostRenderer.capabilities; }
+    setSize() {} setPixelRatio() {} setClearColor() {} render() {} dispose() {}
+  }
+  class VClock {
+    getDelta() { return clockState.delta; }
+    getElapsedTime() { return clockState.elapsed; }
+  }
+  class VCamera extends THREE.PerspectiveCamera {}
+  class VMixer extends THREE.AnimationMixer {
+    constructor(r) { super(r); mixers.push(this); }
+  }
+  class VClip extends THREE.AnimationClip {
+    constructor(n, d, t) { super(n, d, t); clips.push(this); }
+  }
+  const VTHREE = new Proxy(THREE, {
+    get(t, p, r) {
+      if (p === 'Scene') return VScene;
+      if (p === 'WebGLRenderer') return VRenderer;
+      if (p === 'Clock') return VClock;
+      if (p === 'PerspectiveCamera') return VCamera;
+      if (p === 'AnimationMixer') return VMixer;
+      if (p === 'AnimationClip') return VClip;
+      return Reflect.get(t, p, r);
+    }
+  });
+  const noopEl = () => { const d = document.createElement('div'); d.style = {}; return d; };
+  const vDoc = {
+    body: noopEl(), head: noopEl(), documentElement: noopEl(),
+    createElement: (tag) => tag.toLowerCase() === 'canvas' ? document.createElement('canvas') : noopEl(),
+    getElementById: () => noopEl(), querySelector: () => noopEl(), querySelectorAll: () => [],
+    addEventListener: () => {}, removeEventListener: () => {}
+  };
+  let allowRaf = true;
+  const vRaf = (cb) => { if (allowRaf && typeof cb === 'function') rafs.push(cb); return rafs.length; };
+  const vWin = { innerWidth: window.innerWidth, innerHeight: window.innerHeight, addEventListener: () => {}, requestAnimationFrame: vRaf, THREE: VTHREE };
+  const runner = new Function('THREE', 'document', 'window', 'requestAnimationFrame', 'setInterval', 'setTimeout',
+    mod.scriptModuleCode + '; return (typeof ' + mod.factoryName + ' === "function") ? ' + mod.factoryName + '(THREE, {}) : null;'
+  );
+  let res = null;
+  try { res = runner(VTHREE, vDoc, vWin, vRaf, () => 0, () => 0); } finally { allowRaf = false; }
+  const root = (res && res.isObject3D) ? res : (res && res.root ? res.root : primaryScene);
+  if (!root) return null;
+  if (Array.isArray(res && res.clips)) clips.push(...res.clips);
+  if (res && res.mixer && !mixers.includes(res.mixer)) mixers.push(res.mixer);
+  root.traverse((o) => { if (Array.isArray(o.animations)) clips.push(...o.animations); });
+  if (clips.length > 0 && mixers.length === 0) { const m = new THREE.AnimationMixer(root); m.clipAction(clips[0]).play(); mixers.push(m); }
+  return {
+    root, primaryScene,
+    update(dt, elapsed) {
+      clockState.delta = dt; clockState.elapsed = elapsed;
+      if (res && typeof res.update === 'function') res.update(dt, elapsed);
+      else if (rafs.length > 0) rafs.forEach((cb) => cb(elapsed * 1000));
+      else mixers.forEach((m) => m.update(dt));
+    }
+  };
+}`;
 
   if (format === 'threejs_source') {
     res.setHeader('Content-Type', 'application/javascript');
@@ -560,6 +717,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 export const sceneSpec = ${JSON.stringify(scene, null, 2)};
+export const importedModules = ${JSON.stringify(importedModulesPayload)};
+${inlineAssetRunnerJs}
 
 export function createThreeScene(container) {
   const scene = new THREE.Scene();
@@ -585,6 +744,7 @@ export function createThreeScene(container) {
 
   const objectsMap = new Map();
   const lightsMap = new Map();
+  const importedRunners = [];
 
   for (const l of sceneSpec.lights) {
     let light;
@@ -634,10 +794,39 @@ export function createThreeScene(container) {
     objectsMap.set(o.id, mesh);
   }
 
+  let envFloorY = 0;
+  if (importedModules.environment) {
+    const envRunner = runImportedAssetInScene(THREE, renderer, importedModules.environment);
+    if (envRunner) {
+      scene.add(envRunner.root);
+      if (envRunner.primaryScene?.background) scene.background = envRunner.primaryScene.background;
+      if (envRunner.primaryScene?.fog) scene.fog = envRunner.primaryScene.fog;
+      const box = new THREE.Box3().setFromObject(envRunner.root);
+      if (Number.isFinite(box.min.y)) envFloorY = Math.max(0, box.min.y);
+      importedRunners.push(envRunner);
+    }
+  }
+  if (importedModules.character) {
+    const charRunner = runImportedAssetInScene(THREE, renderer, importedModules.character);
+    if (charRunner) {
+      const box = new THREE.Box3().setFromObject(charRunner.root);
+      const placement = sceneSpec.characterPlacement || {};
+      if (placement.position) charRunner.root.position.set(...placement.position);
+      if (placement.alignToFloor !== false && Number.isFinite(box.min.y)) {
+        charRunner.root.position.y = (placement.position ? placement.position[1] : envFloorY) - box.min.y;
+      }
+      scene.add(charRunner.root);
+      importedRunners.push(charRunner);
+    }
+  }
+
   const clock = new THREE.Clock();
   function animate() {
     requestAnimationFrame(animate);
-    const t = clock.getElapsedTime() % (sceneSpec.duration || 8);
+    const dt = clock.getDelta();
+    const elapsed = clock.elapsedTime;
+    const t = elapsed % (sceneSpec.duration || 8);
+    importedRunners.forEach((r) => r.update(dt, elapsed));
     for (const anim of sceneSpec.animations || []) {
       const kfs = anim.keyframes || [];
       if (kfs.length < 2) continue;
@@ -672,8 +861,9 @@ export function createThreeScene(container) {
   const safeTitle = escapeHtml(scene.title);
   const safeDescription = escapeHtml(scene.description);
   const safeSceneJson = JSON.stringify(scene).replace(/<\/script/gi, '<\\/script');
+  const safeImportedJson = JSON.stringify(importedModulesPayload).replace(/<\/script/gi, '<\\/script');
 
-  // Standalone HTML viewer rendering the actual SceneSpec
+  // Standalone HTML viewer rendering the actual SceneSpec + imported HTML assets
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -708,6 +898,9 @@ export function createThreeScene(container) {
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
     const sceneData = ${safeSceneJson};
+    const importedModules = ${safeImportedJson};
+    ${inlineAssetRunnerJs}
+
     const container = document.getElementById('canvas-container');
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(sceneData.background?.color || '#0d111a');
@@ -730,6 +923,7 @@ export function createThreeScene(container) {
 
     const objectsMap = new Map();
     const lightsMap = new Map();
+    const importedRunners = [];
 
     for (const l of sceneData.lights || []) {
       let light;
@@ -769,10 +963,39 @@ export function createThreeScene(container) {
       objectsMap.set(o.id, mesh);
     }
 
+    let envFloorY = 0;
+    if (importedModules.environment) {
+      const envRunner = runImportedAssetInScene(THREE, renderer, importedModules.environment);
+      if (envRunner) {
+        scene.add(envRunner.root);
+        if (envRunner.primaryScene?.background) scene.background = envRunner.primaryScene.background;
+        if (envRunner.primaryScene?.fog) scene.fog = envRunner.primaryScene.fog;
+        const box = new THREE.Box3().setFromObject(envRunner.root);
+        if (Number.isFinite(box.min.y)) envFloorY = Math.max(0, box.min.y);
+        importedRunners.push(envRunner);
+      }
+    }
+    if (importedModules.character) {
+      const charRunner = runImportedAssetInScene(THREE, renderer, importedModules.character);
+      if (charRunner) {
+        const box = new THREE.Box3().setFromObject(charRunner.root);
+        const placement = sceneData.characterPlacement || {};
+        if (placement.position) charRunner.root.position.set(...placement.position);
+        if (placement.alignToFloor !== false && Number.isFinite(box.min.y)) {
+          charRunner.root.position.y = (placement.position ? placement.position[1] : envFloorY) - box.min.y;
+        }
+        scene.add(charRunner.root);
+        importedRunners.push(charRunner);
+      }
+    }
+
     const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
-      const t = clock.getElapsedTime() % (sceneData.duration || 8);
+      const dt = clock.getDelta();
+      const elapsed = clock.elapsedTime;
+      const t = elapsed % (sceneData.duration || 8);
+      importedRunners.forEach((r) => r.update(dt, elapsed));
       for (const anim of sceneData.animations || []) {
         const kfs = anim.keyframes || [];
         if (kfs.length < 2) continue;
