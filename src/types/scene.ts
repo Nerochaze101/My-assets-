@@ -1,0 +1,137 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export interface CameraShot {
+  time: number;
+  name: string;
+  position: [number, number, number];
+  target: [number, number, number];
+  fov?: number;
+  duration?: number;
+}
+
+export interface LightSpec {
+  id: string;
+  type: 'directional' | 'point' | 'spot' | 'ambient' | 'hemisphere';
+  color: string;
+  groundColor?: string;
+  intensity: number;
+  position?: [number, number, number];
+  target?: [number, number, number];
+  castShadow?: boolean;
+}
+
+export interface ObjectSpec {
+  id: string;
+  name: string;
+  type: 'model' | 'character' | 'mesh' | 'group' | 'particles';
+  geometry?: {
+    shape: 'box' | 'sphere' | 'cylinder' | 'capsule' | 'plane' | 'torus' | 'bed' | 'humanoid' | 'phone' | 'nightstand' | 'lamp' | 'car' | 'building' | 'terrain' | 'ring';
+    args?: number[];
+  };
+  material?: {
+    color: string;
+    roughness?: number;
+    metalness?: number;
+    emissive?: string;
+    emissiveIntensity?: number;
+    wireframe?: boolean;
+    opacity?: number;
+    transparent?: boolean;
+  };
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  children?: ObjectSpec[];
+}
+
+export interface AnimationKeyframe {
+  time: number;
+  value: any;
+  easing?: 'linear' | 'easeInOutQuad' | 'easeIn' | 'easeOut' | 'bounce';
+}
+
+export interface AnimationSpec {
+  targetId: string;
+  property: 'position' | 'rotation' | 'scale' | 'opacity' | 'lightIntensity' | 'emissiveIntensity' | 'vibrate' | 'action';
+  keyframes: AnimationKeyframe[];
+}
+
+export interface AudioSpec {
+  type: 'ringtone' | 'alarm' | 'ambient' | 'pulse' | 'sub_bass';
+  triggerTime: number;
+  duration: number;
+  description?: string;
+}
+
+export interface SceneSpec {
+  id: string;
+  title: string;
+  description: string;
+  duration: number; // in seconds
+  fps: number;
+  environment: 'studio' | 'night' | 'sunset' | 'cyberpunk' | 'dawn' | 'space';
+  background: {
+    color: string;
+    fog?: {
+      color: string;
+      near: number;
+      far: number;
+    };
+  };
+  camera: {
+    type: 'perspective';
+    fov: number;
+    position: [number, number, number];
+    target: [number, number, number];
+    shots?: CameraShot[];
+  };
+  lights: LightSpec[];
+  objects: ObjectSpec[];
+  animations: AnimationSpec[];
+  audio?: AudioSpec;
+  customJsCode?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RenderJob {
+  id: string;
+  sceneId: string;
+  status: 'queued' | 'rendering' | 'completed' | 'failed';
+  progress: number;
+  format: 'webm' | 'mp4';
+  aspectRatio: '16:9' | '9:16' | '1:1';
+  resolution: { width: number; height: number };
+  fps: number;
+  duration: number;
+  videoUrl?: string;
+  downloadUrl?: string;
+  error?: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export interface MCPAppPreviewResource {
+  uri: string;
+  mimeType: 'text/html;profile=mcp-app';
+  name: string;
+  description: string;
+  blobUrl?: string;
+  metadata: {
+    sceneId: string;
+    title: string;
+    duration: number;
+    interactiveUrl: string;
+    videoExportUrl?: string;
+    dimensions: {
+      defaultWidth: number;
+      defaultHeight: number;
+      aspectRatio: string;
+    };
+  };
+}

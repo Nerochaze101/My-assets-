@@ -1,0 +1,175 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { SceneSpec } from '../types/scene';
+
+export interface ValidationResult {
+  isValid: boolean;
+  errors: string[];
+  sanitizedSpec?: SceneSpec;
+}
+
+/**
+ * Validates and sanitizes a SceneSpec against injection, SSRF, and malformed inputs
+ */
+export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
+  const errors: string[] = [];
+
+  if (!input || typeof input !== 'object') {
+    return { isValid: false, errors: ['Scene specification must be an object'] };
+  }
+
+  // Sanitize title & description
+  const title = String(input.title || 'Untitled Scene')
+    .replace(/[<>]/g, '')
+    .slice(0, 120);
+
+  const description = String(input.description || '')
+    .replace(/[<>]/g, '')
+    .slice(0, 500);
+
+  // Validate duration and fps
+  const duration = Math.max(1, Math.min(Number(input.duration) || 8, 120));
+  const fps = Math.max(15, Math.min(Number(input.fps) || 30, 60));
+
+  // Sanitize background color
+  const colorRegex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+  const bgColor = colorRegex.test(input.background?.color) ? input.background.color : '#0f172a';
+
+  // Validate camera
+  const cameraFov = Math.max(20, Math.min(Number(input.camera?.fov) || 45, 120));
+  const cameraPos: [number, number, number] = Array.isArray(input.camera?.position) && input.camera.position.length >= 3
+    ? [Number(input.camera.position[0]) || 4, Number(input.camera.position[1]) || 3, Number(input.camera.position[2]) || 5]
+    : [4, 3, 5];
+  const cameraTarget: [number, number, number] = Array.isArray(input.camera?.target) && input.camera.target.length >= 3
+    ? [Number(input.camera.target[0]) || 0, Number(input.camera.target[1]) || 1, Number(input.camera.target[2]) || 0]
+    : [0, 1, 0];
+
+  // Validate objects count and limits (prevent memory blowup / DoS)
+  const rawObjects = Array.isArray(input.objects) ? input.objects : [];
+  if (rawObjects.length > 200) {
+    errors.push('Scene contains too many objects (max limit: 200)');
+  }
+
+  // Validate custom JS code if present
+  let sanitizedJs: string | undefined = undefined;
+  if (input.customJsCode && typeof input.customJsCode === 'string') {
+    const code = input.customJsCode;
+    // Disallow dangerous keywords: window.location, document.cookie, fetch to external endpoints, eval
+    const dangerousPatterns = [
+      /document\.cookie/i,
+      /localStorage/i,
+      /sessionStorage/i,
+      /indexedDB/i,
+      /window\.location/i,
+      /parent\.location/i,
+      /top\.location/i,
+      /XMLHttpRequest/i,
+      /<script/i,
+    ];
+
+    for (const pattern of dangerousPatterns) {
+      if (pattern.test(code)) {
+        errors.push(`Custom code contains restricted security pattern: ${pattern.toString()}`);
+      }
+    }
+
+    if (code.length > 25000) {
+      errors.push('Custom script exceeds 25KB maximum size limit');
+    }
+
+    if (errors.length === 0) {
+      sanitizedJs = code;
+    }
+  }
+
+  const sanitizedSpec: SceneSpec = {
+    id: input.id || `scene-${Date.now().toString(36)}`,
+    title,
+    description,
+    duration,
+    fps,
+    environment: ['dawn', 'cyberpunk', 'studio', 'night', 'space', 'sunset'].includes(input.environment)
+      ? input.environment
+      : 'dawn',
+    background: {
+      color: bgColor,
+      fog: input.background?.fog,
+    },
+    camera: {
+      type: 'perspective',
+      fov: cameraFov,
+      position: cameraPos,
+      target: cameraTarget,
+      shots: input.camera?.shots || [],
+    },
+    lights: Array.isArray(input.lights) ? input.lights : [],
+    objects: rawObjects,
+    animations: Array.isArray(input.animations) ? input.animations : [],
+    audio: input.audio,
+    customJsCode: sanitizedJs,
+    createdAt: input.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  return {
+    isValid: errors.length === 0,
+    errors,
+    sanitizedSpec: errors.length === 0 ? sanitizedSpec : undefined,
+  };
+}
+
+/**
+ * Sandboxed Execution Wrapper for User Custom Scripts
+ * Executes user procedural generator in an isolated Function scope with restricted globals
+ */
+export function executeSandboxedScript(
+  scriptCode: string,
+  sandboxContext: {
+    THREE: any;
+    scene: any;
+    camera: any;
+    renderer: any;
+  },
+  timeoutMs: number = 2000
+): Promise<{ success: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    let hasTimedOut = false;
+    const timer = setTimeout(() => {
+      hasTimedOut = true;
+      resolve({ success: false, error: `Execution timed out after ${timeoutMs}ms (watchdog triggered)` });
+    }, timeoutMs);
+
+    try {
+      // Sandbox scope with blocked globals
+      const sandboxGlobals = {
+        window: undefined,
+        document: undefined,
+        fetch: undefined,
+        XMLHttpRequest: undefined,
+        localStorage: undefined,
+        sessionStorage: undefined,
+        cookie: undefined,
+        ...sandboxContext,
+      };
+
+      const keys = Object.keys(sandboxGlobals);
+      const values = Object.values(sandboxGlobals);
+
+      const runner = new Function(...keys, `"use strict";\n${scriptCode}`);
+      runner(...values);
+
+      if (!hasTimedOut) {
+        clearTimeout(timer);
+        resolve({ success: true });
+      }
+    } catch (err: any) {
+      if (!hasTimedOut) {
+        clearTimeout(timer);
+        resolve({ success: false, error: err.message || String(err) });
+      }
+    }
+  });
+}

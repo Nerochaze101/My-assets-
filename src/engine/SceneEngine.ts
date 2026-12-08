@@ -1,0 +1,497 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { SceneSpec, CameraShot } from '../types/scene';
+import { createObjectFromSpec } from './proceduralModels';
+import { audioSynthesizer } from './audioSynthesizer';
+
+export interface SceneEngineStats {
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  currentTime: number;
+  duration: number;
+  activeCameraShot: string;
+}
+
+export class SceneEngine {
+  private container: HTMLElement;
+  public renderer: THREE.WebGLRenderer;
+  public scene: THREE.Scene;
+  public camera: THREE.PerspectiveCamera;
+  public controls: OrbitControls;
+
+  private currentSpec: SceneSpec;
+  private objectsMap: Map<string, THREE.Object3D> = new Map();
+  private lightsMap: Map<string, THREE.Light> = new Map();
+
+  // Playback state
+  public isPlaying: boolean = true;
+  public currentTime: number = 0;
+  public playbackSpeed: number = 1.0;
+  private lastTime: number = performance.now();
+  private frameId: number = 0;
+  private audioTriggered: boolean = false;
+
+  // Camera director
+  private activeShotIndex: number = -1;
+  private cameraTransitionProgress: number = 1.0;
+  private cameraStartPos = new THREE.Vector3();
+  private cameraTargetPos = new THREE.Vector3();
+  private cameraStartLookAt = new THREE.Vector3();
+  private cameraTargetLookAt = new THREE.Vector3();
+
+  // Callbacks
+  private onStatsUpdate?: (stats: SceneEngineStats) => void;
+  private isDisposed: boolean = false;
+
+  // Software GL detection
+  private isSoftwareGl: boolean;
+
+  constructor(container: HTMLElement, spec: SceneSpec, onStatsUpdate?: (stats: SceneEngineStats) => void) {
+    this.container = container;
+    this.currentSpec = spec;
+    this.onStatsUpdate = onStatsUpdate;
+
+    this.isSoftwareGl = (() => {
+      try {
+        const gl = document.createElement('canvas').getContext('webgl2');
+        if (!gl) return true;
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param));
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return false;
+      }
+    })();
+
+    // 1. Initialize Renderer
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true, // required for video recording and snapshots
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const width = container.clientWidth || 800;
+    const height = container.clientHeight || 500;
+    this.renderer.setSize(width, height);
+    container.innerHTML = '';
+    container.appendChild(this.renderer.domElement);
+
+    // 2. Scene
+    this.scene = new THREE.Scene();
+
+    // 3. Environment Reflection Map (Procedural Studio HDR)
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmremGenerator.dispose();
+
+    // 4. Camera
+    this.camera = new THREE.PerspectiveCamera(spec.camera.fov || 45, width / height, 0.1, 1000);
+    this.camera.position.set(...spec.camera.position);
+
+    // 5. OrbitControls (Enhanced for Touch / Mobile)
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.05;
+    this.controls.target.set(...spec.camera.target);
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+
+    // 6. Build Scene Graph
+    this.buildScene(spec);
+
+    // 7. Event listeners
+    window.addEventListener('resize', this.handleResize);
+
+    // 8. Start Loop
+    this.lastTime = performance.now();
+    this.tick = this.tick.bind(this);
+    this.frameId = requestAnimationFrame(this.tick);
+  }
+
+  private handleResize = () => {
+    if (this.isDisposed || !this.container) return;
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    if (width === 0 || height === 0) return;
+
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  };
+
+  public loadScene(spec: SceneSpec) {
+    this.currentSpec = spec;
+    this.currentTime = 0;
+    this.audioTriggered = false;
+    this.activeShotIndex = -1;
+
+    // Clear previous objects
+    while (this.scene.children.length > 0) {
+      const child = this.scene.children[0];
+      this.scene.remove(child);
+      if ((child as any).geometry) (child as any).geometry.dispose();
+    }
+    this.objectsMap.clear();
+    this.lightsMap.clear();
+
+    this.buildScene(spec);
+  }
+
+  private buildScene(spec: SceneSpec) {
+    // Background and Fog
+    if (spec.background.color) {
+      this.scene.background = new THREE.Color(spec.background.color);
+    }
+    if (spec.background.fog) {
+      this.scene.fog = new THREE.Fog(
+        spec.background.fog.color,
+        spec.background.fog.near,
+        spec.background.fog.far
+      );
+    } else {
+      this.scene.fog = null;
+    }
+
+    // Lights
+    for (const lightSpec of spec.lights) {
+      let light: THREE.Light;
+      const color = new THREE.Color(lightSpec.color);
+
+      switch (lightSpec.type) {
+        case 'directional':
+          light = new THREE.DirectionalLight(color, lightSpec.intensity);
+          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.castShadow && !this.isSoftwareGl) {
+            light.castShadow = true;
+            (light as THREE.DirectionalLight).shadow.mapSize.width = 1024;
+            (light as THREE.DirectionalLight).shadow.mapSize.height = 1024;
+            (light as THREE.DirectionalLight).shadow.camera.near = 0.5;
+            (light as THREE.DirectionalLight).shadow.camera.far = 30;
+            const d = 6;
+            (light as THREE.DirectionalLight).shadow.camera.left = -d;
+            (light as THREE.DirectionalLight).shadow.camera.right = d;
+            (light as THREE.DirectionalLight).shadow.camera.top = d;
+            (light as THREE.DirectionalLight).shadow.camera.bottom = -d;
+            (light as THREE.DirectionalLight).shadow.bias = -0.0005;
+          }
+          break;
+        case 'hemisphere':
+          light = new THREE.HemisphereLight(color, lightSpec.groundColor || '#0f172a', lightSpec.intensity);
+          break;
+        case 'point':
+          light = new THREE.PointLight(color, lightSpec.intensity, 15);
+          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.castShadow && !this.isSoftwareGl) light.castShadow = true;
+          break;
+        case 'spot':
+          light = new THREE.SpotLight(color, lightSpec.intensity, 20, Math.PI / 6, 0.3);
+          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.castShadow && !this.isSoftwareGl) light.castShadow = true;
+          break;
+        case 'ambient':
+        default:
+          light = new THREE.AmbientLight(color, lightSpec.intensity);
+          break;
+      }
+
+      light.name = lightSpec.id;
+      this.scene.add(light);
+      this.lightsMap.set(lightSpec.id, light);
+    }
+
+    // Objects
+    for (const objSpec of spec.objects) {
+      const obj = createObjectFromSpec(objSpec);
+      this.scene.add(obj);
+      this.objectsMap.set(objSpec.id, obj);
+    }
+
+    // Default Camera
+    this.camera.position.set(...spec.camera.position);
+    this.controls.target.set(...spec.camera.target);
+    this.controls.update();
+  }
+
+  // Camera Shot Selection
+  public setCameraShot(shotIndex: number) {
+    if (!this.currentSpec.camera.shots || !this.currentSpec.camera.shots[shotIndex]) return;
+    const shot = this.currentSpec.camera.shots[shotIndex];
+    this.activeShotIndex = shotIndex;
+    this.cameraStartPos.copy(this.camera.position);
+    this.cameraStartLookAt.copy(this.controls.target);
+    this.cameraTargetPos.set(...shot.position);
+    this.cameraTargetLookAt.set(...shot.target);
+    this.cameraTransitionProgress = 0.0;
+  }
+
+  // Animation Update
+  public updateSceneToTime(t: number) {
+    this.currentTime = Math.max(0, Math.min(t, this.currentSpec.duration));
+
+    // 1. Audio Trigger
+    if (this.currentSpec.audio) {
+      if (
+        this.currentTime >= this.currentSpec.audio.triggerTime &&
+        this.currentTime <= this.currentSpec.audio.triggerTime + 0.15 &&
+        !this.audioTriggered
+      ) {
+        audioSynthesizer.triggerSound(this.currentSpec.audio);
+        this.audioTriggered = true;
+      }
+      if (this.currentTime < this.currentSpec.audio.triggerTime) {
+        this.audioTriggered = false;
+      }
+    }
+
+    // 2. Update Keyframe Tracks
+    for (const anim of this.currentSpec.animations) {
+      const targetObj = this.objectsMap.get(anim.targetId);
+      const targetLight = this.lightsMap.get(anim.targetId);
+
+      if (anim.property === 'lightIntensity' && targetLight) {
+        const val = this.interpolateNumber(anim.keyframes, this.currentTime);
+        targetLight.intensity = val;
+      } else if (anim.property === 'vibrate' && targetObj) {
+        const factor = this.interpolateNumber(anim.keyframes, this.currentTime);
+        if (factor > 0) {
+          targetObj.position.x = -1.6 + (Math.random() - 0.5) * 0.04 * factor;
+          targetObj.position.z = 0.4 + (Math.random() - 0.5) * 0.04 * factor;
+        } else {
+          targetObj.position.x = -1.6;
+          targetObj.position.z = 0.4;
+        }
+      } else if (anim.property === 'emissiveIntensity' && targetObj) {
+        const val = this.interpolateNumber(anim.keyframes, this.currentTime);
+        targetObj.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh && (child as THREE.Mesh).material) {
+            const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
+            if (mat.emissive) mat.emissiveIntensity = val;
+          }
+        });
+      } else if (anim.property === 'action' && targetObj) {
+        // Articulated Character awakening kinematics
+        this.animateCharacterPose(targetObj, anim.keyframes, this.currentTime);
+      } else if (anim.property === 'position' && targetObj) {
+        const pos = this.interpolateVector3(anim.keyframes, this.currentTime);
+        targetObj.position.copy(pos);
+      } else if (anim.property === 'rotation' && targetObj) {
+        const rot = this.interpolateVector3(anim.keyframes, this.currentTime);
+        targetObj.rotation.set(rot.x, rot.y, rot.z);
+      }
+    }
+
+    // 3. Dynamic Rain Particles
+    const rain = this.scene.getObjectByName('rain_particles') as THREE.Points;
+    if (rain && rain.geometry) {
+      const posAttr = rain.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const velAttr = rain.geometry.getAttribute('velocity') as THREE.BufferAttribute;
+      const count = posAttr.count;
+      for (let i = 0; i < count; i++) {
+        let y = posAttr.getY(i);
+        const vel = velAttr.getX(i);
+        y -= vel * 0.016;
+        if (y < 0) y = 12;
+        posAttr.setY(i, y);
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    // 4. Camera Shots Director (automatic track if not manually locked)
+    if (this.currentSpec.camera.shots && this.currentSpec.camera.shots.length > 0) {
+      // Find current shot by timestamp
+      let currentShotIdx = 0;
+      for (let i = this.currentSpec.camera.shots.length - 1; i >= 0; i--) {
+        if (this.currentTime >= this.currentSpec.camera.shots[i].time) {
+          currentShotIdx = i;
+          break;
+        }
+      }
+
+      if (currentShotIdx !== this.activeShotIndex) {
+        this.setCameraShot(currentShotIdx);
+      }
+
+      // Smooth camera transition
+      if (this.cameraTransitionProgress < 1.0) {
+        this.cameraTransitionProgress += 0.035;
+        const alpha = Math.min(1.0, this.cameraTransitionProgress);
+        const ease = 0.5 - Math.cos(alpha * Math.PI) / 2; // smooth cosine ease
+        this.camera.position.lerpVectors(this.cameraStartPos, this.cameraTargetPos, ease);
+        this.controls.target.lerpVectors(this.cameraStartLookAt, this.cameraTargetLookAt, ease);
+      }
+    }
+  }
+
+  private animateCharacterPose(charGroup: THREE.Object3D, keyframes: any[], time: number) {
+    const torsoPivot = charGroup.getObjectByName('char_torso_pivot');
+    const headPivot = charGroup.getObjectByName('char_head_pivot');
+    const rightArmPivot = charGroup.getObjectByName('char_right_arm_pivot');
+    const forearmPivot = charGroup.getObjectByName('char_forearm_pivot');
+
+    if (!torsoPivot || !headPivot || !rightArmPivot || !forearmPivot) return;
+
+    // Find nearest keyframes
+    let k0 = keyframes[0];
+    let k1 = keyframes[keyframes.length - 1];
+
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      if (time >= keyframes[i].time && time <= keyframes[i + 1].time) {
+        k0 = keyframes[i];
+        k1 = keyframes[i + 1];
+        break;
+      }
+    }
+
+    const tNorm = (time - k0.time) / (Math.max(0.001, k1.time - k0.time));
+    const ease = Math.min(1, Math.max(0, tNorm));
+
+    const headPitch = (1 - ease) * k0.value.headPitch + ease * k1.value.headPitch;
+    const torsoPitch = (1 - ease) * k0.value.torsoPitch + ease * k1.value.torsoPitch;
+    const armReach = (1 - ease) * k0.value.armReach + ease * k1.value.armReach;
+
+    // Apply rotation transforms
+    torsoPivot.rotation.x = torsoPitch;
+    torsoPivot.rotation.y = -armReach * 0.35; // torso slightly turns toward nightstand
+
+    headPivot.rotation.x = headPitch;
+    headPivot.rotation.y = -armReach * 0.65; // head turns to look at phone
+
+    // Right arm reaching out
+    rightArmPivot.rotation.x = 0.3 + armReach * 0.9;
+    rightArmPivot.rotation.y = 0.2 + armReach * 0.8;
+    rightArmPivot.rotation.z = 0.2 - armReach * 0.5;
+
+    forearmPivot.rotation.x = -armReach * 0.7;
+  }
+
+  private interpolateNumber(keyframes: any[], time: number): number {
+    if (keyframes.length === 0) return 0;
+    if (time <= keyframes[0].time) return keyframes[0].value;
+    if (time >= keyframes[keyframes.length - 1].time) return keyframes[keyframes.length - 1].value;
+
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      if (time >= keyframes[i].time && time <= keyframes[i + 1].time) {
+        const k0 = keyframes[i];
+        const k1 = keyframes[i + 1];
+        const ratio = (time - k0.time) / (k1.time - k0.time);
+        return k0.value + (k1.value - k0.value) * ratio;
+      }
+    }
+    return keyframes[0].value;
+  }
+
+  private interpolateVector3(keyframes: any[], time: number): THREE.Vector3 {
+    if (keyframes.length === 0) return new THREE.Vector3();
+    const parse = (v: any) => new THREE.Vector3(...(Array.isArray(v) ? v : [v.x || 0, v.y || 0, v.z || 0]));
+
+    if (time <= keyframes[0].time) return parse(keyframes[0].value);
+    if (time >= keyframes[keyframes.length - 1].time) return parse(keyframes[keyframes.length - 1].value);
+
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      if (time >= keyframes[i].time && time <= keyframes[i + 1].time) {
+        const k0 = keyframes[i];
+        const k1 = keyframes[i + 1];
+        const ratio = (time - k0.time) / (k1.time - k0.time);
+        const v0 = parse(k0.value);
+        const v1 = parse(k1.value);
+        return v0.lerp(v1, ratio);
+      }
+    }
+    return parse(keyframes[0].value);
+  }
+
+  private tick = (timestamp: number) => {
+    if (this.isDisposed) return;
+
+    const delta = (timestamp - this.lastTime) / 1000;
+    this.lastTime = timestamp;
+
+    if (this.isPlaying) {
+      let nextTime = this.currentTime + delta * this.playbackSpeed;
+      if (nextTime > this.currentSpec.duration) {
+        nextTime = 0; // loop playback
+      }
+      this.updateSceneToTime(nextTime);
+    }
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+
+    // Report stats
+    if (this.onStatsUpdate && Math.random() < 0.25) {
+      const activeShot =
+        this.currentSpec.camera.shots && this.currentSpec.camera.shots[this.activeShotIndex]
+          ? this.currentSpec.camera.shots[this.activeShotIndex].name
+          : 'Free Orbit Camera';
+
+      this.onStatsUpdate({
+        fps: Math.round(1 / Math.max(0.001, delta)),
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        currentTime: this.currentTime,
+        duration: this.currentSpec.duration,
+        activeCameraShot: activeShot,
+      });
+    }
+
+    this.frameId = requestAnimationFrame(this.tick);
+  };
+
+  public play() {
+    this.isPlaying = true;
+    this.lastTime = performance.now();
+  }
+
+  public pause() {
+    this.isPlaying = false;
+  }
+
+  public seek(time: number) {
+    this.currentTime = Math.max(0, Math.min(time, this.currentSpec.duration));
+    this.updateSceneToTime(this.currentTime);
+  }
+
+  public restart() {
+    this.seek(0);
+    this.play();
+  }
+
+  public setSpeed(speed: number) {
+    this.playbackSpeed = speed;
+  }
+
+  public dispose() {
+    this.isDisposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.removeEventListener('resize', this.handleResize);
+
+    this.controls.dispose();
+    this.renderer.dispose();
+
+    while (this.scene.children.length > 0) {
+      const obj = this.scene.children[0];
+      this.scene.remove(obj);
+      if ((obj as any).geometry) (obj as any).geometry.dispose();
+    }
+    if (this.container && this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ChatGPT Three.js Preview MCP App",
+  "description": "Production-ready Model Context Protocol (MCP) server and interactive 3D Three.js preview engine for ChatGPT with real-time rendering, animation mixers, timeline controls, video recording, and sandboxed execution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
