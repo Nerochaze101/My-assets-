@@ -149,6 +149,27 @@ export type CameraSpec = {
   shots?: CameraShot[];
 };
 
+export type LightingPresetId =
+  | 'original'
+  | 'natural'
+  | 'daylight'
+  | 'overcast'
+  | 'sunset'
+  | 'night'
+  | 'dark_cinematic';
+
+export interface LightingOverrideSpec {
+  mode: 'original' | 'preset' | 'custom';
+  preset: LightingPresetId;
+  exposure: number;
+  ambientIntensity: number;
+  hemisphereIntensity: number;
+  directionalIntensity: number;
+  pointIntensity: number;
+  environmentIntensity: number;
+  importedLightsScale: number;
+}
+
 export interface SceneSpec {
   id: string;
   title: string;
@@ -156,6 +177,7 @@ export interface SceneSpec {
   duration: number; // in seconds
   fps: number;
   environment: 'studio' | 'night' | 'sunset' | 'cyberpunk' | 'dawn' | 'space';
+  lighting?: LightingOverrideSpec;
   characterAsset?: string;
   environmentAsset?: string;
   environmentAssetId?: string;

@@ -362,6 +362,7 @@ export default function App() {
                   )}
                   assetLoadError={sceneAssetsError[currentScene.id]}
                   onSceneChange={(id) => setSelectedSceneId(id)}
+                  onUpdateScene={handleUpdateScene}
                 />
               </div>
             </div>

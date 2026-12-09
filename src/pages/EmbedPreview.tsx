@@ -85,7 +85,14 @@ export const EmbedPreview: React.FC = () => {
 
   return (
     <div className="w-screen h-screen overflow-hidden bg-slate-950">
-      <McpPreviewWidget scene={scene} importedAssets={importedAssets} isMcpEmbed={true} />
+      <McpPreviewWidget
+        scene={scene}
+        importedAssets={importedAssets}
+        isMcpEmbed={true}
+        onUpdateScene={(updates) => {
+          setScene((prev) => (prev ? { ...prev, ...updates } : prev));
+        }}
+      />
     </div>
   );
 };

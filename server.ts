@@ -19,7 +19,7 @@ import {
   listMcpResources,
   readMcpResource,
 } from './src/server/mcpServer.ts';
-import { sceneStore } from './src/server/sceneStore.ts';
+import { buildVideoDownloadFilename, sceneStore } from './src/server/sceneStore.ts';
 import { assetStore } from './src/server/assetStore.ts';
 import { startServerVideoRender, checkFfmpegCapabilities } from './src/server/videoRenderer.ts';
 import { validateAndSanitizeSceneSpec } from './src/sandbox/sandboxSecurity.ts';
@@ -59,9 +59,9 @@ app.use('/api/renders/:jobId/upload', express.raw({ type: ['video/*', 'applicati
 app.use(express.json({ limit: '50mb' }));
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
   res.header('Access-Control-Allow-Headers', '*');
-  res.header('Access-Control-Expose-Headers', 'Mcp-Session-Id, Content-Type, Content-Disposition');
+  res.header('Access-Control-Expose-Headers', 'Mcp-Session-Id, Content-Type, Content-Disposition, Content-Length, Accept-Ranges');
 
   // Allow ChatGPT and MCP hosts to embed /preview/* in iframes safely
   if (req.path.startsWith('/preview')) {
@@ -593,8 +593,13 @@ app.get('/api/scenes/:id/preview-resource', (req: Request, res: Response) => {
 
 // Video Rendering & Download Routes
 app.post('/api/scenes/:id/render-video', async (req: Request, res: Response) => {
-  const scene = await sceneStore.getSceneAsync(req.params.id);
+  let scene = await sceneStore.getSceneAsync(req.params.id);
   if (!scene) return res.status(404).json({ error: 'Scene not found' });
+
+  if (req.body?.lighting && typeof req.body.lighting === 'object') {
+    const updatedScene = sceneStore.updateScene(scene.id, { lighting: req.body.lighting });
+    if (updatedScene) scene = updatedScene;
+  }
 
   const resolved = await sceneStore.resolveSceneAssetsAsync(scene);
   if (resolved.missing.length > 0) {
@@ -609,7 +614,10 @@ app.post('/api/scenes/:id/render-video', async (req: Request, res: Response) => 
   job.downloadUrl = `${baseUrl}/api/scenes/${scene.id}/video-download?jobId=${job.id}`;
   sceneStore.updateRenderJob(job.id, { videoUrl: job.videoUrl, downloadUrl: job.downloadUrl });
 
-  const updated = await startServerVideoRender(job, scene);
+  const updated = await startServerVideoRender(job, scene, {
+    lighting: req.body?.lighting,
+    simulateFailure: Boolean(req.body?.simulateFailure),
+  });
   res.status(201).json({ job: updated });
 });
 
@@ -630,7 +638,8 @@ app.post('/api/renders/:jobId/upload', (req: Request, res: Response) => {
 
   const contentType = req.headers['content-type'] || 'video/webm';
   const actualFormat = contentType.includes('mp4') ? 'mp4' : 'webm';
-  const filename = `${job.sceneId}-${job.id}.${actualFormat}`;
+  const scene = sceneStore.getScene(job.sceneId);
+  const filename = buildVideoDownloadFilename(scene?.title || job.sceneId, actualFormat);
 
   sceneStore.saveVideoBlob(job.id, buffer, contentType, filename);
   const updated = sceneStore.updateRenderJob(job.id, {
@@ -645,6 +654,24 @@ app.post('/api/renders/:jobId/upload', (req: Request, res: Response) => {
   res.json({ job: updated });
 });
 
+app.head('/api/scenes/:id/video-download', (req: Request, res: Response) => {
+  const jobId = String(req.query.jobId || '');
+  const job = sceneStore.getRenderJob(jobId);
+  if (!job || job.sceneId !== req.params.id) {
+    return res.status(404).end();
+  }
+  const fileEntry = sceneStore.getVideoFile(jobId);
+  if (!fileEntry || job.status !== 'completed') {
+    return res.status(409).end();
+  }
+  res.setHeader('Content-Type', fileEntry.mimeType);
+  res.setHeader('Content-Length', String(fileEntry.fileSizeBytes));
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileEntry.filename}"`);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  return res.status(200).end();
+});
+
 app.get('/api/scenes/:id/video-download', (req: Request, res: Response) => {
   const jobId = String(req.query.jobId || '');
   const job = sceneStore.getRenderJob(jobId);
@@ -652,8 +679,8 @@ app.get('/api/scenes/:id/video-download', (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Render job not found for this scene' });
   }
 
-  const blob = sceneStore.getVideoBlob(jobId);
-  if (!blob) {
+  const fileEntry = sceneStore.getVideoFile(jobId);
+  if (!fileEntry || job.status !== 'completed') {
     return res.status(409).json({
       error: 'Video file not yet available for download',
       status: job.status,
@@ -662,10 +689,41 @@ app.get('/api/scenes/:id/video-download', (req: Request, res: Response) => {
     });
   }
 
-  res.setHeader('Content-Type', blob.mimeType);
-  res.setHeader('Content-Length', String(blob.buffer.length));
-  res.setHeader('Content-Disposition', `attachment; filename="${blob.filename}"`);
-  res.send(blob.buffer);
+  const dispositionType = req.query.inline === '1' ? 'inline' : 'attachment';
+  const totalSize = fileEntry.fileSizeBytes;
+  res.setHeader('Content-Type', fileEntry.mimeType);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Disposition', `${dispositionType}; filename="${fileEntry.filename}"`);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+
+  const rangeHeader = req.headers.range;
+  if (rangeHeader && fileEntry.filePath) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+    if (match) {
+      const start = match[1] ? parseInt(match[1], 10) : 0;
+      const end = match[2] ? Math.min(totalSize - 1, parseInt(match[2], 10)) : totalSize - 1;
+      if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < totalSize) {
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        fs.createReadStream(fileEntry.filePath, { start, end }).pipe(res);
+        return;
+      }
+    }
+  }
+
+  res.setHeader('Content-Length', String(totalSize));
+  if (fileEntry.filePath) {
+    const stream = fs.createReadStream(fileEntry.filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).json({ error: 'Failed to read rendered video file' });
+      else res.end();
+    });
+    stream.pipe(res);
+    return;
+  }
+
+  res.send(fileEntry.buffer);
 });
 
 app.get('/api/assets', async (_req: Request, res: Response) => {

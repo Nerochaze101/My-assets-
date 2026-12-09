@@ -5,6 +5,7 @@
 
 import type { SceneSpec } from '../types/scene.ts';
 import { normalizeSceneSpec } from '../engine/sceneNormalization.ts';
+import { normalizeLightingSpec } from '../engine/lightingPresets.ts';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -230,15 +231,25 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
         .map((v: string) => v.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64))
     : undefined;
 
+  const normalizedEnv = ['dawn', 'cyberpunk', 'studio', 'night', 'space', 'sunset'].includes(input.environment)
+    ? input.environment
+    : 'dawn';
+  const hasImported = Boolean(
+    characterAsset ||
+      environmentAsset ||
+      rawCharAssetIds.length > 0 ||
+      supportingCharacters?.length ||
+      vehicleAssets?.length
+  );
+
   const sanitizedSpec: SceneSpec = {
     id: input.id || `scene-${Date.now().toString(36)}`,
     title,
     description,
     duration,
     fps,
-    environment: ['dawn', 'cyberpunk', 'studio', 'night', 'space', 'sunset'].includes(input.environment)
-      ? input.environment
-      : 'dawn',
+    environment: normalizedEnv,
+    lighting: normalizeLightingSpec(input.lighting, normalizedEnv, hasImported),
     characterAsset,
     environmentAsset,
     environmentAssetId: environmentAsset,

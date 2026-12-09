@@ -74,6 +74,24 @@ export const MCP_TOOLS = [
           description: 'Lighting and reflection environment preset',
           default: 'dawn',
         },
+        lighting: {
+          type: 'object',
+          description: 'Non-destructive lighting override controls (presets: original, natural, daylight, overcast, sunset, night, dark_cinematic; plus exposure and light intensity multipliers)',
+          properties: {
+            mode: { type: 'string', enum: ['original', 'preset', 'custom'] },
+            preset: {
+              type: 'string',
+              enum: ['original', 'natural', 'daylight', 'overcast', 'sunset', 'night', 'dark_cinematic'],
+            },
+            exposure: { type: 'number' },
+            ambientIntensity: { type: 'number' },
+            hemisphereIntensity: { type: 'number' },
+            directionalIntensity: { type: 'number' },
+            pointIntensity: { type: 'number' },
+            environmentIntensity: { type: 'number' },
+            importedLightsScale: { type: 'number' },
+          },
+        },
         environmentAssetId: {
           type: 'string',
           description: 'Registered asset ID of an imported Three.js HTML environment to attach (e.g. "house-environment-and-tree")',
@@ -380,6 +398,18 @@ export const MCP_TOOLS = [
           type: 'number',
           default: 30,
           description: 'Target frame rate (15-60)',
+        },
+        lighting: {
+          type: 'object',
+          description: 'Optional lighting override to apply before rendering',
+          properties: {
+            mode: { type: 'string', enum: ['original', 'preset', 'custom'] },
+            preset: {
+              type: 'string',
+              enum: ['original', 'natural', 'daylight', 'overcast', 'sunset', 'night', 'dark_cinematic'],
+            },
+            exposure: { type: 'number' },
+          },
         },
       },
       required: ['sceneId'],
@@ -1401,7 +1431,13 @@ export async function executeTool(
         });
       }
 
-      const resolved = await sceneStore.resolveSceneAssetsAsync(scene);
+      let targetScene = scene;
+      if (args.lighting && typeof args.lighting === 'object') {
+        const updatedScene = sceneStore.updateScene(scene.id, { lighting: args.lighting });
+        if (updatedScene) targetScene = updatedScene;
+      }
+
+      const resolved = await sceneStore.resolveSceneAssetsAsync(targetScene);
       if (resolved.missing.length > 0) {
         return validateResult({
           isError: true,
@@ -1429,7 +1465,7 @@ export async function executeTool(
         downloadUrl: job.downloadUrl,
       });
 
-      const updatedJob = await startServerVideoRender(job, scene);
+      const updatedJob = await startServerVideoRender(job, targetScene, { lighting: args.lighting });
 
       const summary = {
         jobId: updatedJob.id,

@@ -4,10 +4,17 @@
  */
 
 import * as THREE from 'three';
-import type { ImportedAsset, SceneSpec } from '../types/scene.ts';
+import type { ImportedAsset, LightingOverrideSpec, SceneSpec } from '../types/scene.ts';
 import { createObjectFromSpec } from '../engine/proceduralModels.ts';
 import { composeSceneAssets, composeSceneAssetsAsync, type ComposedSceneResult, type SupportingCharacterModuleInput, type VehicleModuleInput } from '../engine/htmlAssetRuntime.ts';
 import { normalizeSceneSpec, toVec3Tuple } from '../engine/sceneNormalization.ts';
+import {
+  applyThreeLightingOverride,
+  LIGHTING_PRESETS,
+  normalizeLightingSpec,
+  type AppliedLightingSummary,
+  type LightingBaselineState,
+} from '../engine/lightingPresets.ts';
 
 interface ClipVertex {
   x: number;
@@ -30,6 +37,12 @@ interface LightInfo {
   px: number;
   py: number;
   pz: number;
+}
+
+const SRGB_TO_LINEAR = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const s = i / 255;
+  SRGB_TO_LINEAR[i] = s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
 }
 
 function clampByte(v: number): number {
@@ -153,6 +166,8 @@ export class ThreeSoftwareSceneRenderer {
   private camera: THREE.PerspectiveCamera;
   private objectsMap = new Map<string, THREE.Object3D>();
   private lightsMap = new Map<string, THREE.Light>();
+  private lightingBaseline: LightingBaselineState = { background: null, fog: null };
+  private appliedLighting: AppliedLightingSummary | null = null;
   private composedAssets: ComposedSceneResult | null = null;
   private cameraLookAt = new THREE.Vector3();
   private activeShotIdx = -1;
@@ -242,6 +257,12 @@ export class ThreeSoftwareSceneRenderer {
       this.scene.add(obj);
       this.objectsMap.set(objSpec.id, obj);
     }
+
+    this.lightingBaseline = {
+      background: this.scene.background,
+      fog: this.scene.fog,
+    };
+    this.applyLightingConfig(this.spec.lighting);
 
     const supModules = toSupportingModules(resolvedAssets?.supportingCharacters);
     const vehModules = toVehicleModules(resolvedAssets?.vehicles);
@@ -555,6 +576,29 @@ export class ThreeSoftwareSceneRenderer {
     }
   }
 
+  public applyLightingConfig(lighting?: LightingOverrideSpec): AppliedLightingSummary {
+    const hasImportedEnv = Boolean(
+      this.composedAssets?.environmentRoot ||
+        this.spec.environmentAsset ||
+        this.spec.environmentAssetId
+    );
+    const hasAnyImported = Boolean(
+      hasImportedEnv ||
+        this.composedAssets?.characterRoot ||
+        this.spec.characterAsset ||
+        this.spec.characterAssetIds?.length
+    );
+    const normalized = normalizeLightingSpec(lighting, this.spec.environment, hasAnyImported);
+    this.spec.lighting = normalized;
+    const summary = applyThreeLightingOverride(THREE, this.scene, normalized, this.lightingBaseline, {
+      hasImportedEnvironment: hasImportedEnv,
+      fallbackBackgroundColor: this.spec.background?.color,
+      fallbackFog: this.spec.background?.fog || null,
+    });
+    this.appliedLighting = summary;
+    return summary;
+  }
+
   private applyComposedAssets(composed: ComposedSceneResult) {
     this.composedAssets = composed;
     this.scene.add(composed.rootGroup);
@@ -565,11 +609,12 @@ export class ThreeSoftwareSceneRenderer {
       this.objectsMap.set('imported_character', composed.characterRoot);
     }
     if (composed.environmentMeta.background) {
-      this.scene.background = composed.environmentMeta.background;
+      this.lightingBaseline.background = composed.environmentMeta.background;
     }
     if (composed.environmentMeta.fog) {
-      this.scene.fog = composed.environmentMeta.fog;
+      this.lightingBaseline.fog = composed.environmentMeta.fog;
     }
+    this.applyLightingConfig(this.spec.lighting);
     if (composed.characterRoot && (!this.spec.camera?.shots || this.spec.camera.shots.length === 0)) {
       const center = new THREE.Vector3();
       new THREE.Box3().setFromObject(composed.characterRoot).getCenter(center);
@@ -707,14 +752,30 @@ export class ThreeSoftwareSceneRenderer {
     const rgba = this.rgba;
     const zbuf = this.zbuf;
 
-    // 1. Clear framebuffer to background color (vertical subtle gradient) & reset z-buffer
-    const bgColor = (this.scene.background instanceof THREE.Color ? this.scene.background : new THREE.Color('#0d111a'));
-    const bgR = clampByte(bgColor.r * 255);
-    const bgG = clampByte(bgColor.g * 255);
-    const bgB = clampByte(bgColor.b * 255);
+    // 1. Clear framebuffer to background color/sky & reset z-buffer
+    const applied = this.appliedLighting || this.applyLightingConfig(this.spec.lighting);
+    const presetDef = LIGHTING_PRESETS[applied.preset] || LIGHTING_PRESETS.original;
+    let bgColor: THREE.Color;
+    let usingBaselineBg = false;
+    if (this.scene.background instanceof THREE.Color) {
+      bgColor = this.scene.background;
+      usingBaselineBg = this.scene.background === this.lightingBaseline.background;
+    } else if (applied.preset !== 'original') {
+      bgColor = new THREE.Color(presetDef.backgroundColor);
+    } else {
+      bgColor = new THREE.Color(this.composedAssets?.environmentRoot ? '#8db4d4' : (this.spec.background?.color || '#0d111a'));
+      usingBaselineBg = true;
+    }
+    const bgSrgb = new THREE.Color();
+    bgColor.getRGB(bgSrgb, THREE.SRGBColorSpace);
+    const bgScale = (usingBaselineBg ? applied.backgroundDimFactor : 1.0) * applied.skyExposureFactor;
+    const bgR = clampByte(bgSrgb.r * bgScale * 255);
+    const bgG = clampByte(bgSrgb.g * bgScale * 255);
+    const bgB = clampByte(bgSrgb.b * bgScale * 255);
 
+    const isDarkSky = (bgR + bgG + bgB) / 3 < 45;
     for (let y = 0; y < H; y++) {
-      const skyShade = 1.0 + (1 - y / H) * 0.14;
+      const skyShade = 1.0 + (1 - y / H) * (isDarkSky ? 0.06 : 0.14);
       const rr = clampByte(bgR * skyShade);
       const gg = clampByte(bgG * skyShade);
       const bb = clampByte(bgB * skyShade);
@@ -767,9 +828,11 @@ export class ThreeSoftwareSceneRenderer {
 
     const viewProj = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     const fogObj = this.scene.fog instanceof THREE.Fog ? this.scene.fog : null;
-    const fogR = fogObj ? fogObj.color.r * 255 : bgR;
-    const fogG = fogObj ? fogObj.color.g * 255 : bgG;
-    const fogB = fogObj ? fogObj.color.b * 255 : bgB;
+    const fogSrgb = new THREE.Color();
+    if (fogObj) fogObj.color.getRGB(fogSrgb, THREE.SRGBColorSpace);
+    const fogR = fogObj ? fogSrgb.r * 255 : bgR;
+    const fogG = fogObj ? fogSrgb.g * 255 : bgG;
+    const fogB = fogObj ? fogSrgb.b * 255 : bgB;
     const fogNear = fogObj ? fogObj.near : 9999;
     const fogFar = fogObj ? fogObj.far : 9999;
 
@@ -931,9 +994,9 @@ export class ThreeSoftwareSceneRenderer {
         if (clipped.length < 3) continue;
 
         // Compute triangle lighting once per triangle
-        let lr = 0.08;
-        let lg = 0.08;
-        let lb = 0.1;
+        let lr = applied.ambientFloor;
+        let lg = applied.ambientFloor;
+        let lb = applied.ambientFloor * 1.1;
         for (let li = 0; li < lights.length; li++) {
           const L = lights[li];
           if (L.type === 'ambient') {
@@ -966,6 +1029,7 @@ export class ThreeSoftwareSceneRenderer {
           }
         }
 
+        const expScale = applied.effectiveExposure;
         const fogDist = fogObj ? triCenter.distanceTo(this.camera.position) : 0;
         const fogMix = fogObj ? Math.max(0, Math.min(1, (fogDist - fogNear) / Math.max(0.1, fogFar - fogNear))) : 0;
 
@@ -1002,15 +1066,22 @@ export class ThreeSoftwareSceneRenderer {
           const maxY = Math.min(H - 1, Math.ceil(Math.max(y0, y1, y2)));
           if (minX > maxX || minY > maxY) continue;
 
+          // Filmic exposure scaling + linear-to-sRGB output encoding matching WebGLRenderer SRGBColorSpace
+          const toneChannel = (lin: number) => {
+            const x = Math.max(0, lin * expScale);
+            const toned = Math.min(1, (x * 1.18) / (1.0 + 0.45 * x));
+            return Math.pow(toned, 1 / 2.2);
+          };
+
           // Flat material color precomputed when untextured
           const flatR = clampByte(
-            ((baseColor.r * lr + emissive.r * emissiveInt) * 255) * (1 - fogMix) + fogR * fogMix
+            (toneChannel(baseColor.r * lr + emissive.r * emissiveInt) * 255) * (1 - fogMix) + fogR * fogMix
           );
           const flatG = clampByte(
-            ((baseColor.g * lg + emissive.g * emissiveInt) * 255) * (1 - fogMix) + fogG * fogMix
+            (toneChannel(baseColor.g * lg + emissive.g * emissiveInt) * 255) * (1 - fogMix) + fogG * fogMix
           );
           const flatB = clampByte(
-            ((baseColor.b * lb + emissive.b * emissiveInt) * 255) * (1 - fogMix) + fogB * fogMix
+            (toneChannel(baseColor.b * lb + emissive.b * emissiveInt) * 255) * (1 - fogMix) + fogB * fogMix
           );
 
           for (let py = minY; py <= maxY; py++) {
@@ -1037,12 +1108,12 @@ export class ThreeSoftwareSceneRenderer {
                   const tx = ((u < 0 ? u + 1 : u) * (texW - 1)) | 0;
                   const ty = (((1 - (v < 0 ? v + 1 : v)) % 1) * (texH - 1)) | 0;
                   const tIdx = (Math.max(0, Math.min(texH - 1, ty)) * texW + Math.max(0, Math.min(texW - 1, tx))) * 4;
-                  const tr = (texBuf[tIdx] / 255) * baseColor.r;
-                  const tg = (texBuf[tIdx + 1] / 255) * baseColor.g;
-                  const tb = (texBuf[tIdx + 2] / 255) * baseColor.b;
-                  rgba[rgbaIdx] = clampByte(((tr * lr + emissive.r * emissiveInt) * 255) * (1 - fogMix) + fogR * fogMix);
-                  rgba[rgbaIdx + 1] = clampByte(((tg * lg + emissive.g * emissiveInt) * 255) * (1 - fogMix) + fogG * fogMix);
-                  rgba[rgbaIdx + 2] = clampByte(((tb * lb + emissive.b * emissiveInt) * 255) * (1 - fogMix) + fogB * fogMix);
+                  const tr = SRGB_TO_LINEAR[texBuf[tIdx]] * baseColor.r;
+                  const tg = SRGB_TO_LINEAR[texBuf[tIdx + 1]] * baseColor.g;
+                  const tb = SRGB_TO_LINEAR[texBuf[tIdx + 2]] * baseColor.b;
+                  rgba[rgbaIdx] = clampByte((toneChannel(tr * lr + emissive.r * emissiveInt) * 255) * (1 - fogMix) + fogR * fogMix);
+                  rgba[rgbaIdx + 1] = clampByte((toneChannel(tg * lg + emissive.g * emissiveInt) * 255) * (1 - fogMix) + fogG * fogMix);
+                  rgba[rgbaIdx + 2] = clampByte((toneChannel(tb * lb + emissive.b * emissiveInt) * 255) * (1 - fogMix) + fogB * fogMix);
                 } else {
                   rgba[rgbaIdx] = flatR;
                   rgba[rgbaIdx + 1] = flatG;

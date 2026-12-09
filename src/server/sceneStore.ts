@@ -19,9 +19,21 @@ import { DEFAULT_SCENES } from './defaultScenes.ts';
 import { assetStore } from './assetStore.ts';
 import { postgresAssetStore, isDatabaseConfigured } from './postgresAssetStore.ts';
 import { normalizeSceneSpec } from '../engine/sceneNormalization.ts';
+import { normalizeLightingSpec } from '../engine/lightingPresets.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
 const SCENES_FILE = path.join(DATA_DIR, 'scenes.json');
+export const RENDER_CACHE_DIR = path.join(DATA_DIR, 'renders');
+
+export function buildVideoDownloadFilename(sceneTitle: string, ext: string): string {
+  const cleanTitle = (sceneTitle || 'nch-scene')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64) || 'nch-scene';
+  const cleanExt = ext === 'mp4' ? 'mp4' : 'webm';
+  return `${cleanTitle}.${cleanExt}`;
+}
 
 export interface ResolvedSupportingCharacter {
   asset: ImportedAsset;
@@ -116,7 +128,10 @@ class SceneStore {
   private scenes: Map<string, SceneSpec> = new Map();
   private renderJobs: Map<string, RenderJob> = new Map();
   private controlStates: Map<string, SceneControlState> = new Map();
-  private videoBlobs: Map<string, { buffer: Buffer; mimeType: string; filename: string }> = new Map();
+  private videoFiles: Map<
+    string,
+    { filePath?: string; buffer?: Buffer; mimeType: string; filename: string; fileSizeBytes: number; createdAt: number }
+  > = new Map();
   private dbLoaded = false;
   private dbInitPromise: Promise<void> | null = null;
   public readonly events = new EventEmitter();
@@ -343,6 +358,7 @@ class SceneStore {
       duration: Math.max(1, Math.min(Number(spec.duration) || 8, 120)),
       fps: Math.max(15, Math.min(Number(spec.fps) || 30, 60)),
       environment: spec.environment || 'studio',
+      lighting: spec.lighting,
       characterAsset: primaryCharAsset,
       environmentAsset: envAssetId,
       environmentAssetId: envAssetId,
@@ -561,12 +577,26 @@ class SceneStore {
     const existing = this.scenes.get(id);
     if (!existing) return undefined;
 
-    const updated: SceneSpec = {
+    const hasImported = Boolean(
+      existing.characterAsset ||
+        existing.environmentAsset ||
+        existing.characterAssetIds?.length ||
+        existing.supportingCharacters?.length
+    );
+
+    const nextLighting =
+      updates.lighting !== undefined
+        ? normalizeLightingSpec(updates.lighting, updates.environment || existing.environment, hasImported)
+        : existing.lighting;
+
+    const updated = normalizeSceneSpec({
       ...existing,
       ...updates,
+      lighting: nextLighting,
       id: existing.id,
+      createdAt: existing.createdAt,
       updatedAt: new Date().toISOString(),
-    };
+    });
 
     this.scenes.set(id, updated);
     this.saveToDisk();
@@ -756,12 +786,84 @@ class SceneStore {
     return Array.from(this.renderJobs.values());
   }
 
+  public saveVideoFile(
+    jobId: string,
+    filePath: string,
+    mimeType: string,
+    filename: string,
+    fileSizeBytes: number
+  ) {
+    this.pruneOldRenderFiles();
+    this.videoFiles.set(jobId, {
+      filePath,
+      mimeType,
+      filename,
+      fileSizeBytes,
+      createdAt: Date.now(),
+    });
+  }
+
   public saveVideoBlob(jobId: string, buffer: Buffer, mimeType: string, filename: string) {
-    this.videoBlobs.set(jobId, { buffer, mimeType, filename });
+    this.pruneOldRenderFiles();
+    try {
+      fs.mkdirSync(RENDER_CACHE_DIR, { recursive: true });
+      const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+      const diskPath = path.join(RENDER_CACHE_DIR, `${jobId}.${ext}`);
+      fs.writeFileSync(diskPath, buffer);
+      this.videoFiles.set(jobId, {
+        filePath: diskPath,
+        mimeType,
+        filename,
+        fileSizeBytes: buffer.length,
+        createdAt: Date.now(),
+      });
+      return;
+    } catch {
+      // Fall back to memory buffer if directory is read-only
+    }
+    this.videoFiles.set(jobId, {
+      buffer,
+      mimeType,
+      filename,
+      fileSizeBytes: buffer.length,
+      createdAt: Date.now(),
+    });
+  }
+
+  public getVideoFile(jobId: string) {
+    const entry = this.videoFiles.get(jobId);
+    if (!entry) return undefined;
+    if (entry.filePath) {
+      if (!fs.existsSync(entry.filePath)) return undefined;
+      try {
+        const st = fs.statSync(entry.filePath);
+        if (!st.isFile() || st.size <= 0) return undefined;
+        return { ...entry, fileSizeBytes: st.size };
+      } catch {
+        return undefined;
+      }
+    }
+    if (entry.buffer && entry.buffer.length > 0) {
+      return entry;
+    }
+    return undefined;
   }
 
   public getVideoBlob(jobId: string) {
-    return this.videoBlobs.get(jobId);
+    return this.getVideoFile(jobId);
+  }
+
+  private pruneOldRenderFiles() {
+    const maxAgeMs = 2 * 60 * 60 * 1000; // Keep rendered files reusable for at least 2 hours
+    const now = Date.now();
+    for (const [jid, entry] of this.videoFiles.entries()) {
+      if (now - entry.createdAt > maxAgeMs) {
+        if (entry.filePath) {
+          try { fs.rmSync(entry.filePath, { force: true }); } catch {}
+        }
+        this.videoFiles.delete(jid);
+      }
+    }
   }
 
   // MCP Preview Resource Generation

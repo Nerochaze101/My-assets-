@@ -6,12 +6,19 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { SceneSpec, ImportedAsset } from '../types/scene';
+import type { SceneSpec, ImportedAsset, LightingOverrideSpec } from '../types/scene';
 import { createObjectFromSpec } from './proceduralModels';
 import { audioSynthesizer } from './audioSynthesizer';
 import { validateAndSanitizeSceneSpec, executeSandboxedScript } from '../sandbox/sandboxSecurity';
 import { composeSceneAssetsAsync, type ComposedSceneResult } from './htmlAssetRuntime';
 import { normalizeSceneSpec, toVec3Tuple } from './sceneNormalization';
+import {
+  applyThreeLightingOverride,
+  buildPresetLightingSpec,
+  normalizeLightingSpec,
+  type AppliedLightingSummary,
+  type LightingBaselineState,
+} from './lightingPresets';
 
 export interface ImportedAssetsBundle {
   character?: ImportedAsset | null;
@@ -41,6 +48,8 @@ export class SceneEngine {
   private composedAssets: ComposedSceneResult | null = null;
   private objectsMap: Map<string, THREE.Object3D> = new Map();
   private lightsMap: Map<string, THREE.Light> = new Map();
+  private lightingBaseline: LightingBaselineState = { background: null, fog: null };
+  private appliedLighting: AppliedLightingSummary | null = null;
 
   // Playback state
   public isPlaying: boolean = true;
@@ -303,6 +312,13 @@ export class SceneEngine {
       this.objectsMap.set(objSpec.id, obj);
     }
 
+    // Capture baseline scene sky/fog and apply configured lighting override immediately
+    this.lightingBaseline = {
+      background: this.scene.background,
+      fog: this.scene.fog,
+    };
+    this.applyLightingConfig(this.currentSpec.lighting);
+
     // Compose real imported HTML character / environment / supporting / vehicle assets asynchronously
     const requestedCharId = spec.characterAsset || spec.characterAssetIds?.[0];
     const requestedEnvId = spec.environmentAsset || spec.environmentAssetId;
@@ -412,11 +428,13 @@ export class SceneEngine {
             }
           }
           if (composed.environmentMeta.background) {
-            this.scene.background = composed.environmentMeta.background;
+            this.lightingBaseline.background = composed.environmentMeta.background;
           }
           if (composed.environmentMeta.fog) {
-            this.scene.fog = composed.environmentMeta.fog;
+            this.lightingBaseline.fog = composed.environmentMeta.fog;
           }
+          // Apply lighting override non-destructively onto composed imported environment + character lights
+          this.applyLightingConfig(this.currentSpec.lighting);
         })
         .catch((err) => {
           const errMsg = err?.message || String(err);
@@ -474,6 +492,48 @@ export class SceneEngine {
     };
   }
 
+  public getLightingConfig(): LightingOverrideSpec {
+    return normalizeLightingSpec(
+      this.currentSpec.lighting,
+      this.currentSpec.environment,
+      Boolean(this.composedAssets?.environmentRoot || this.currentSpec.environmentAsset || this.currentSpec.characterAsset)
+    );
+  }
+
+  public applyLightingConfig(lighting?: LightingOverrideSpec): AppliedLightingSummary {
+    const hasImportedEnv = Boolean(
+      this.composedAssets?.environmentRoot ||
+        this.currentSpec.environmentAsset ||
+        this.currentSpec.environmentAssetId
+    );
+    const hasAnyImported = Boolean(
+      hasImportedEnv ||
+        this.composedAssets?.characterRoot ||
+        this.currentSpec.characterAsset ||
+        this.currentSpec.characterAssetIds?.length
+    );
+    const normalized = normalizeLightingSpec(lighting, this.currentSpec.environment, hasAnyImported);
+    this.currentSpec.lighting = normalized;
+
+    const summary = applyThreeLightingOverride(THREE, this.scene, normalized, this.lightingBaseline, {
+      hasImportedEnvironment: hasImportedEnv,
+      renderer: this.renderer,
+      fallbackBackgroundColor: this.currentSpec.background?.color,
+      fallbackFog: this.currentSpec.background?.fog || null,
+    });
+    this.appliedLighting = summary;
+    if (!this.isPlaying && !this.isDisposed) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    return summary;
+  }
+
+  public resetLighting(): LightingOverrideSpec {
+    const original = buildPresetLightingSpec('original', 'original');
+    this.applyLightingConfig(original);
+    return original;
+  }
+
   // Camera Shot Selection
   public setCameraShot(shotIndex: number) {
     if (!this.currentSpec.camera.shots || !this.currentSpec.camera.shots[shotIndex]) return;
@@ -517,7 +577,15 @@ export class SceneEngine {
 
       if (anim.property === 'lightIntensity' && targetLight) {
         const val = this.interpolateNumber(anim.keyframes, this.currentTime);
-        targetLight.intensity = val;
+        const lcfg = this.currentSpec.lighting;
+        let mult = 1.0;
+        if (lcfg) {
+          if (targetLight instanceof THREE.AmbientLight) mult = lcfg.ambientIntensity;
+          else if (targetLight instanceof THREE.HemisphereLight) mult = lcfg.hemisphereIntensity;
+          else if (targetLight instanceof THREE.DirectionalLight) mult = lcfg.directionalIntensity;
+          else if (targetLight instanceof THREE.PointLight || targetLight instanceof THREE.SpotLight) mult = lcfg.pointIntensity;
+        }
+        targetLight.intensity = Math.max(0, val * mult);
       } else if (anim.property === 'vibrate' && targetObj) {
         const factor = this.interpolateNumber(anim.keyframes, this.currentTime);
         if (factor > 0) {
@@ -529,10 +597,11 @@ export class SceneEngine {
         }
       } else if (anim.property === 'emissiveIntensity' && targetObj) {
         const val = this.interpolateNumber(anim.keyframes, this.currentTime);
+        const eScale = this.appliedLighting?.emissiveScale ?? 1.0;
         targetObj.traverse((child) => {
           if ((child as THREE.Mesh).isMesh && (child as THREE.Mesh).material) {
             const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
-            if (mat.emissive) mat.emissiveIntensity = val;
+            if (mat.emissive) mat.emissiveIntensity = val * eScale;
           }
         });
       } else if (anim.property === 'action' && targetObj) {

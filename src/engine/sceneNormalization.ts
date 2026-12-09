@@ -15,6 +15,7 @@ import type {
   AssetPlacementConfig,
   SupportingCharacterSpec,
 } from '../types/scene';
+import { normalizeLightingSpec } from './lightingPresets';
 
 /**
  * Robust Vector3 tuple normalizer.
@@ -551,6 +552,15 @@ export function normalizeSceneSpec(raw: any): SceneSpec {
     ? input.customJsCode
     : undefined;
 
+  const hasImportedAssets = Boolean(
+    characterAsset ||
+      environmentAsset ||
+      (normalizedCharIds && normalizedCharIds.length > 0) ||
+      (supportingCharacters && supportingCharacters.length > 0) ||
+      (vehicleAssets && vehicleAssets.length > 0)
+  );
+  const lighting = normalizeLightingSpec(input.lighting, environment, hasImportedAssets);
+
   return {
     id,
     title,
@@ -558,6 +568,7 @@ export function normalizeSceneSpec(raw: any): SceneSpec {
     duration,
     fps,
     environment,
+    lighting,
     camera,
     background,
     objects,

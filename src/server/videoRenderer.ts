@@ -5,12 +5,12 @@
 
 import { execFile, spawn } from 'child_process';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import type { RenderJob, SceneSpec } from '../types/scene.ts';
-import { sceneStore } from './sceneStore.ts';
+import type { LightingOverrideSpec, RenderJob, SceneSpec } from '../types/scene.ts';
+import { buildVideoDownloadFilename, RENDER_CACHE_DIR, sceneStore } from './sceneStore.ts';
 import { ThreeSoftwareSceneRenderer } from './threeSoftwareRasterizer.ts';
+import { normalizeLightingSpec } from '../engine/lightingPresets.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -49,12 +49,30 @@ function escapeDrawtext(text: string): string {
     .slice(0, 64);
 }
 
+export interface ServerRenderOptions {
+  lighting?: Partial<LightingOverrideSpec>;
+  simulateFailure?: boolean;
+}
+
 /**
  * Starts an asynchronous server-side video render job using FFmpeg + headless Three.js 3D rasterizer.
- * If FFmpeg is unavailable, truthfully marks the job as `requires_client_capture`
- * so the client WebGL VideoRecorder handles capture without faking server output.
+ * Streams frames to disk in RENDER_CACHE_DIR and supports both MP4 (H.264/AAC) and WebM (VP8/VP9/Opus).
  */
-export async function startServerVideoRender(job: RenderJob, scene: SceneSpec): Promise<RenderJob> {
+export async function startServerVideoRender(
+  job: RenderJob,
+  scene: SceneSpec,
+  options?: ServerRenderOptions
+): Promise<RenderJob> {
+  if (options?.simulateFailure) {
+    const updated = sceneStore.updateRenderJob(job.id, {
+      status: 'failed',
+      progress: 0,
+      encoder: 'ffmpeg',
+      error: 'Simulated encoder failure triggered for retry verification.',
+    });
+    return updated || job;
+  }
+
   const caps = await checkFfmpegCapabilities();
 
   if (!caps.available) {
@@ -87,6 +105,23 @@ export async function startServerVideoRender(job: RenderJob, scene: SceneSpec): 
     }
   }
 
+  const hasImported = Boolean(
+    scene.characterAsset ||
+      scene.environmentAsset ||
+      scene.characterAssetIds?.length ||
+      scene.supportingCharacters?.length
+  );
+  const renderScene: SceneSpec = options?.lighting
+    ? {
+        ...scene,
+        lighting: normalizeLightingSpec(
+          { ...(scene.lighting || {}), ...options.lighting },
+          scene.environment,
+          hasImported
+        ),
+      }
+    : scene;
+
   sceneStore.updateRenderJob(job.id, {
     status: 'rendering',
     progress: 10,
@@ -96,7 +131,7 @@ export async function startServerVideoRender(job: RenderJob, scene: SceneSpec): 
   });
 
   // Launch async 3D render without blocking tool invocation
-  void runFfmpegRender(job, scene, targetFormat, caps.encoders);
+  void runFfmpegRender(job, renderScene, targetFormat, caps.encoders);
 
   return sceneStore.getRenderJob(job.id) || job;
 }
@@ -107,9 +142,9 @@ async function runFfmpegRender(
   targetFormat: 'mp4' | 'webm',
   encoders: { h264: boolean; vp9: boolean; vp8: boolean; aac: boolean; opus: boolean }
 ) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nch-render-'));
+  fs.mkdirSync(RENDER_CACHE_DIR, { recursive: true });
   const ext = targetFormat;
-  const outFile = path.join(tmpDir, `${job.id}.${ext}`);
+  const outFile = path.join(RENDER_CACHE_DIR, `${job.id}.${ext}`);
   let rasterizer: ThreeSoftwareSceneRenderer | null = null;
 
   try {
@@ -245,19 +280,27 @@ async function runFfmpegRender(
       setImmediate(writeNext);
     });
 
-    const buffer = fs.readFileSync(outFile);
+    const stat = fs.statSync(outFile);
+    if (!stat.isFile() || stat.size <= 0) {
+      throw new Error('Rendered video file is missing or empty.');
+    }
     const mimeType = targetFormat === 'mp4' ? 'video/mp4' : 'video/webm';
-    const filename = `${scene.id}-${job.id}.${ext}`;
+    const filename = buildVideoDownloadFilename(scene.title, ext);
 
-    sceneStore.saveVideoBlob(job.id, buffer, mimeType, filename);
+    sceneStore.saveVideoFile(job.id, outFile, mimeType, filename, stat.size);
     sceneStore.updateRenderJob(job.id, {
       status: 'completed',
       progress: 100,
       actualFormat: targetFormat,
-      fileSizeBytes: buffer.length,
+      fileSizeBytes: stat.size,
       completedAt: new Date().toISOString(),
     });
   } catch (err: any) {
+    try {
+      fs.rmSync(outFile, { force: true });
+    } catch {
+      // ignore partial file cleanup error
+    }
     sceneStore.updateRenderJob(job.id, {
       status: 'failed',
       progress: 0,
@@ -267,11 +310,6 @@ async function runFfmpegRender(
     if (rasterizer) {
       rasterizer.dispose();
       rasterizer = null;
-    }
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup error
     }
   }
 }
