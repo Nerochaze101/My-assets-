@@ -11,6 +11,8 @@ import type {
   LightSpec,
   AnimationSpec,
   CharacterPlacement,
+  AssetTransformPlacement,
+  AssetPlacementConfig,
   SupportingCharacterSpec,
 } from '../types/scene';
 
@@ -388,37 +390,68 @@ export function normalizeSceneSpec(raw: any): SceneSpec {
     .map((a: any) => normalizeAnimationSpec(a))
     .filter((a: any): a is AnimationSpec => a !== null);
 
-  // Assets
-  const characterAsset = typeof input.characterAsset === 'string' && input.characterAsset.trim()
-    ? input.characterAsset.trim()
-    : undefined;
+  // Assets & Placements
+  const rawEnvAsset =
+    typeof input.environmentAsset === 'string' && input.environmentAsset.trim()
+      ? input.environmentAsset.trim()
+      : typeof input.environmentAssetId === 'string' && input.environmentAssetId.trim()
+        ? input.environmentAssetId.trim()
+        : undefined;
 
-  const environmentAsset = typeof input.environmentAsset === 'string' && input.environmentAsset.trim()
-    ? input.environmentAsset.trim()
-    : undefined;
+  const environmentAsset = rawEnvAsset;
 
-  let characterPlacement: CharacterPlacement | undefined = undefined;
-  if (input.characterPlacement && typeof input.characterPlacement === 'object') {
-    characterPlacement = {
-      position: input.characterPlacement.position
-        ? toVec3Tuple(input.characterPlacement.position, [0, 0, 0])
-        : undefined,
-      rotationY: Number.isFinite(Number(input.characterPlacement.rotationY))
-        ? Number(input.characterPlacement.rotationY)
-        : undefined,
-      scale: Number.isFinite(Number(input.characterPlacement.scale)) && Number(input.characterPlacement.scale) > 0
-        ? Math.max(0.05, Math.min(10, Number(input.characterPlacement.scale)))
-        : undefined,
-      roomName: typeof input.characterPlacement.roomName === 'string'
-        ? input.characterPlacement.roomName.slice(0, 80)
-        : undefined,
-      alignToFloor: input.characterPlacement.alignToFloor !== undefined
-        ? Boolean(input.characterPlacement.alignToFloor)
-        : true,
+  const rawCharIds: string[] = Array.isArray(input.characterAssetIds)
+    ? input.characterAssetIds
+        .filter((c: any) => typeof c === 'string' && c.trim())
+        .map((c: string) => c.trim())
+    : [];
+
+  const explicitCharacterAsset =
+    typeof input.characterAsset === 'string' && input.characterAsset.trim()
+      ? input.characterAsset.trim()
+      : undefined;
+
+  const characterAsset = explicitCharacterAsset || rawCharIds[0] || undefined;
+
+  const normalizeTransformPlacement = (raw: any): AssetTransformPlacement | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    return {
+      position: raw.position ? toVec3Tuple(raw.position, [0, 0, 0]) : undefined,
+      rotation: raw.rotation ? toVec3Tuple(raw.rotation, [0, 0, 0]) : undefined,
+      rotationY: Number.isFinite(Number(raw.rotationY)) ? Number(raw.rotationY) : undefined,
+      scale:
+        Number.isFinite(Number(raw.scale)) && Number(raw.scale) > 0
+          ? Math.max(0.05, Math.min(20, Number(raw.scale)))
+          : undefined,
+      roomName: typeof raw.roomName === 'string' ? raw.roomName.slice(0, 80) : undefined,
+      alignToFloor: raw.alignToFloor !== undefined ? Boolean(raw.alignToFloor) : true,
     };
-  }
+  };
 
-  const supportingCharacters: SupportingCharacterSpec[] | undefined = Array.isArray(input.supportingCharacters)
+  const rawAssetPlacement =
+    input.assetPlacement && typeof input.assetPlacement === 'object' ? input.assetPlacement : undefined;
+
+  const hasFlatPlacement = Boolean(
+    rawAssetPlacement &&
+      (rawAssetPlacement.position !== undefined ||
+        rawAssetPlacement.rotation !== undefined ||
+        rawAssetPlacement.rotationY !== undefined ||
+        rawAssetPlacement.scale !== undefined ||
+        rawAssetPlacement.roomName !== undefined ||
+        rawAssetPlacement.alignToFloor !== undefined)
+  );
+
+  const environmentPlacement = normalizeTransformPlacement(
+    input.environmentPlacement || rawAssetPlacement?.environment
+  );
+
+  const characterPlacement: CharacterPlacement | undefined = normalizeTransformPlacement(
+    input.characterPlacement ||
+      rawAssetPlacement?.character ||
+      (hasFlatPlacement ? rawAssetPlacement : undefined)
+  );
+
+  let supportingCharacters: SupportingCharacterSpec[] | undefined = Array.isArray(input.supportingCharacters)
     ? input.supportingCharacters
         .filter((s: any) => s && typeof s.assetId === 'string' && s.assetId.trim())
         .map((s: any, idx: number) => ({
@@ -430,16 +463,65 @@ export function normalizeSceneSpec(raw: any): SceneSpec {
           shirtColor: typeof s.shirtColor === 'string' ? s.shirtColor : undefined,
           pantsColor: typeof s.pantsColor === 'string' ? s.pantsColor : undefined,
           hairColor: typeof s.hairColor === 'string' ? s.hairColor : undefined,
-          placement: s.placement && typeof s.placement === 'object'
-            ? {
-                position: s.placement.position ? toVec3Tuple(s.placement.position, [0, 0, 0]) : undefined,
-                rotationY: Number.isFinite(Number(s.placement.rotationY)) ? Number(s.placement.rotationY) : undefined,
-                scale: Number.isFinite(Number(s.placement.scale)) ? Number(s.placement.scale) : undefined,
-                alignToFloor: s.placement.alignToFloor !== undefined ? Boolean(s.placement.alignToFloor) : true,
-              }
-            : undefined,
+          placement: normalizeTransformPlacement(s.placement),
         }))
     : undefined;
+
+  // Map extra characterAssetIds into supportingCharacters when not explicitly populated
+  const extraCharIds =
+    rawCharIds.length > 0
+      ? rawCharIds.slice(explicitCharacterAsset && rawCharIds[0] !== explicitCharacterAsset ? 0 : 1)
+      : [];
+
+  if ((!supportingCharacters || supportingCharacters.length === 0) && extraCharIds.length > 0) {
+    const perCharPlacements = rawAssetPlacement?.characters;
+    supportingCharacters = extraCharIds.map((cid, idx) => {
+      const customPl = Array.isArray(perCharPlacements)
+        ? perCharPlacements[idx + 1]
+        : perCharPlacements && typeof perCharPlacements === 'object'
+          ? perCharPlacements[cid]
+          : undefined;
+      return {
+        assetId: cid,
+        label: `Character ${idx + 2}`,
+        isNpc: false,
+        outfitVariant: cid === characterAsset ? idx + 1 : idx,
+        placement: normalizeTransformPlacement(customPl),
+      };
+    });
+  }
+
+  const normalizedCharIds: string[] | undefined =
+    rawCharIds.length > 0
+      ? rawCharIds
+      : characterAsset
+        ? [characterAsset, ...(supportingCharacters || []).map((s) => s.assetId)]
+        : supportingCharacters && supportingCharacters.length > 0
+          ? supportingCharacters.map((s) => s.assetId)
+          : undefined;
+
+  let assetPlacement: AssetPlacementConfig | undefined = undefined;
+  if (rawAssetPlacement || environmentPlacement || characterPlacement) {
+    const charactersNorm: Record<string, AssetTransformPlacement> | AssetTransformPlacement[] | undefined =
+      Array.isArray(rawAssetPlacement?.characters)
+        ? rawAssetPlacement.characters
+            .map((p: any) => normalizeTransformPlacement(p))
+            .filter((p: any): p is AssetTransformPlacement => Boolean(p))
+        : rawAssetPlacement?.characters && typeof rawAssetPlacement.characters === 'object'
+          ? Object.fromEntries(
+              Object.entries(rawAssetPlacement.characters)
+                .map(([k, v]) => [k, normalizeTransformPlacement(v)])
+                .filter(([, v]) => Boolean(v))
+            )
+          : undefined;
+
+    assetPlacement = {
+      ...(hasFlatPlacement ? normalizeTransformPlacement(rawAssetPlacement) : {}),
+      ...(environmentPlacement ? { environment: environmentPlacement } : {}),
+      ...(characterPlacement ? { character: characterPlacement } : {}),
+      ...(charactersNorm ? { characters: charactersNorm } : {}),
+    };
+  }
 
   const vehicleAssets: string[] | undefined = Array.isArray(input.vehicleAssets)
     ? input.vehicleAssets
@@ -483,7 +565,11 @@ export function normalizeSceneSpec(raw: any): SceneSpec {
     animations,
     characterAsset,
     environmentAsset,
+    environmentAssetId: environmentAsset,
+    characterAssetIds: normalizedCharIds && normalizedCharIds.length > 0 ? normalizedCharIds : undefined,
     characterPlacement,
+    environmentPlacement,
+    assetPlacement,
     supportingCharacters: supportingCharacters && supportingCharacters.length > 0 ? supportingCharacters : undefined,
     vehicleAssets: vehicleAssets && vehicleAssets.length > 0 ? vehicleAssets : undefined,
     autoNpcs,
@@ -495,3 +581,4 @@ export function normalizeSceneSpec(raw: any): SceneSpec {
     updatedAt: new Date().toISOString(),
   };
 }
+

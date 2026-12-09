@@ -86,52 +86,87 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
     }
   }
 
-  const characterAsset =
+  const rawEnvAssetId =
+    typeof input.environmentAssetId === 'string' && input.environmentAssetId.trim()
+      ? input.environmentAssetId.trim()
+      : typeof input.environmentAsset === 'string' && input.environmentAsset.trim()
+        ? input.environmentAsset.trim()
+        : undefined;
+
+  const environmentAsset = rawEnvAssetId
+    ? rawEnvAssetId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
+    : undefined;
+
+  const rawCharAssetIds = Array.isArray(input.characterAssetIds)
+    ? input.characterAssetIds
+        .filter((cid: any) => typeof cid === 'string' && cid.trim())
+        .slice(0, 12)
+        .map((cid: string) => cid.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64))
+        .filter(Boolean)
+    : [];
+
+  const explicitPrimaryChar =
     typeof input.characterAsset === 'string' && input.characterAsset.trim()
       ? input.characterAsset.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
       : undefined;
-  const environmentAsset =
-    typeof input.environmentAsset === 'string' && input.environmentAsset.trim()
-      ? input.environmentAsset.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64)
-      : undefined;
+
+  const characterAsset = explicitPrimaryChar || rawCharAssetIds[0] || undefined;
+
   const animationClip =
     typeof input.animationClip === 'string' && input.animationClip.trim()
       ? input.animationClip.trim().replace(/[<>]/g, '').slice(0, 120)
       : undefined;
 
-  const characterPlacement =
-    input.characterPlacement && typeof input.characterPlacement === 'object'
-      ? {
-          position:
-            Array.isArray(input.characterPlacement.position) &&
-            input.characterPlacement.position.length >= 3
-              ? ([
-                  Number(input.characterPlacement.position[0]) || 0,
-                  Number(input.characterPlacement.position[1]) || 0,
-                  Number(input.characterPlacement.position[2]) || 0,
-                ] as [number, number, number])
-              : undefined,
-          rotationY:
-            typeof input.characterPlacement.rotationY === 'number'
-              ? input.characterPlacement.rotationY
-              : undefined,
-          scale:
-            typeof input.characterPlacement.scale === 'number' &&
-            input.characterPlacement.scale > 0
-              ? Math.min(10, Math.max(0.05, input.characterPlacement.scale))
-              : undefined,
-          roomName:
-            typeof input.characterPlacement.roomName === 'string'
-              ? input.characterPlacement.roomName.replace(/[<>]/g, '').slice(0, 80)
-              : undefined,
-          alignToFloor:
-            typeof input.characterPlacement.alignToFloor === 'boolean'
-              ? input.characterPlacement.alignToFloor
-              : true,
-        }
-      : undefined;
+  const sanitizePlacement = (raw: any): any => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    return {
+      position:
+        Array.isArray(raw.position) && raw.position.length >= 3
+          ? ([
+              Number(raw.position[0]) || 0,
+              Number(raw.position[1]) || 0,
+              Number(raw.position[2]) || 0,
+            ] as [number, number, number])
+          : undefined,
+      rotation:
+        Array.isArray(raw.rotation) && raw.rotation.length >= 3
+          ? ([
+              Number(raw.rotation[0]) || 0,
+              Number(raw.rotation[1]) || 0,
+              Number(raw.rotation[2]) || 0,
+            ] as [number, number, number])
+          : undefined,
+      rotationY: typeof raw.rotationY === 'number' && Number.isFinite(raw.rotationY) ? raw.rotationY : undefined,
+      scale:
+        typeof raw.scale === 'number' && Number.isFinite(raw.scale) && raw.scale > 0
+          ? Math.min(20, Math.max(0.05, raw.scale))
+          : undefined,
+      roomName:
+        typeof raw.roomName === 'string'
+          ? raw.roomName.replace(/[<>]/g, '').slice(0, 80)
+          : undefined,
+      alignToFloor: typeof raw.alignToFloor === 'boolean' ? raw.alignToFloor : true,
+    };
+  };
 
-  const supportingCharacters = Array.isArray(input.supportingCharacters)
+  const rawAssetPlacement = input.assetPlacement && typeof input.assetPlacement === 'object' ? input.assetPlacement : undefined;
+  const environmentPlacement = sanitizePlacement(input.environmentPlacement || rawAssetPlacement?.environment);
+  const characterPlacement = sanitizePlacement(
+    input.characterPlacement ||
+      rawAssetPlacement?.character ||
+      (rawAssetPlacement && !rawAssetPlacement.environment && !rawAssetPlacement.characters ? rawAssetPlacement : undefined) ||
+      (rawAssetPlacement &&
+      (rawAssetPlacement.position !== undefined ||
+        rawAssetPlacement.rotation !== undefined ||
+        rawAssetPlacement.rotationY !== undefined ||
+        rawAssetPlacement.scale !== undefined ||
+        rawAssetPlacement.roomName !== undefined ||
+        rawAssetPlacement.alignToFloor !== undefined)
+        ? rawAssetPlacement
+        : undefined)
+  );
+
+  const explicitSupporting = Array.isArray(input.supportingCharacters)
     ? input.supportingCharacters
         .filter((s: any) => s && typeof s.assetId === 'string' && s.assetId.trim())
         .slice(0, 12)
@@ -145,9 +180,41 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
           shirtColor: typeof s.shirtColor === 'string' ? s.shirtColor.slice(0, 24) : undefined,
           pantsColor: typeof s.pantsColor === 'string' ? s.pantsColor.slice(0, 24) : undefined,
           hairColor: typeof s.hairColor === 'string' ? s.hairColor.slice(0, 24) : undefined,
-          placement: s.placement && typeof s.placement === 'object' ? s.placement : undefined,
+          placement: sanitizePlacement(s.placement),
         }))
-    : undefined;
+    : [];
+
+  // Map extra characterAssetIds beyond primary into supportingCharacters if not already passed
+  const extraIdsFromArray =
+    rawCharAssetIds.length > 0
+      ? rawCharAssetIds.slice(explicitPrimaryChar && rawCharAssetIds[0] !== explicitPrimaryChar ? 0 : 1)
+      : [];
+
+  const extraSupporting =
+    explicitSupporting.length === 0 && extraIdsFromArray.length > 0
+      ? extraIdsFromArray.map((cid: string, idx: number) => {
+          const perCharMap = rawAssetPlacement?.characters;
+          const customPlacement = Array.isArray(perCharMap)
+            ? perCharMap[idx + 1]
+            : perCharMap && typeof perCharMap === 'object'
+              ? perCharMap[cid]
+              : undefined;
+          return {
+            assetId: cid,
+            label: `Character ${idx + 2}`,
+            isNpc: false,
+            outfitVariant: cid === characterAsset ? idx + 1 : idx,
+            placement: sanitizePlacement(customPlacement),
+          };
+        })
+      : [];
+
+  const supportingCharacters =
+    explicitSupporting.length > 0
+      ? explicitSupporting
+      : extraSupporting.length > 0
+        ? extraSupporting
+        : undefined;
 
   const autoNpcs =
     typeof input.autoNpcs === 'number' && Number.isFinite(input.autoNpcs)
@@ -174,7 +241,18 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
       : 'dawn',
     characterAsset,
     environmentAsset,
+    environmentAssetId: environmentAsset,
+    characterAssetIds:
+      rawCharAssetIds.length > 0
+        ? rawCharAssetIds
+        : characterAsset
+          ? [characterAsset, ...(supportingCharacters || []).map((s: any) => s.assetId)]
+          : supportingCharacters?.length
+            ? supportingCharacters.map((s: any) => s.assetId)
+            : undefined,
     characterPlacement,
+    environmentPlacement,
+    assetPlacement: rawAssetPlacement,
     supportingCharacters,
     autoNpcs,
     autoVehicles,

@@ -36,6 +36,8 @@ import { audioSynthesizer } from '../engine/audioSynthesizer';
 interface McpPreviewWidgetProps {
   scene: SceneSpec;
   importedAssets?: ImportedAssetsBundle;
+  assetsLoading?: boolean;
+  assetLoadError?: string;
   isMcpEmbed?: boolean;
   onSceneChange?: (sceneId: string) => void;
 }
@@ -43,6 +45,8 @@ interface McpPreviewWidgetProps {
 export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   scene,
   importedAssets,
+  assetsLoading = false,
+  assetLoadError,
   isMcpEmbed = false,
 }) => {
   const normalizedScene = React.useMemo(() => normalizeSceneSpec(scene), [scene]);
@@ -79,9 +83,44 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   // Initialize Three.js SceneEngine
   useEffect(() => {
     if (!containerRef.current) return;
+
+    if (assetLoadError) {
+      setEngineError(assetLoadError);
+      try {
+        window.parent.postMessage(
+          {
+            type: 'NCH_PREVIEW_ERROR',
+            sceneId: normalizedScene.id,
+            error: assetLoadError,
+          },
+          '*'
+        );
+      } catch {}
+      return;
+    }
+
+    if (assetsLoading) {
+      setEngineError(null);
+      return;
+    }
+
     setEngineError(null);
 
     let engine: SceneEngine;
+    const handleEngineError = (errMsg: string) => {
+      setEngineError(errMsg);
+      try {
+        window.parent.postMessage(
+          {
+            type: 'NCH_PREVIEW_ERROR',
+            sceneId: normalizedScene.id,
+            error: errMsg,
+          },
+          '*'
+        );
+      } catch {}
+    };
+
     try {
       engine = new SceneEngine(
         containerRef.current,
@@ -90,7 +129,8 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
           setStats(newStats);
           setCurrentTime(newStats.currentTime);
         },
-        importedAssets
+        importedAssets,
+        handleEngineError
       );
 
       // Report actual initialization success to parent window
@@ -106,17 +146,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
       } catch {}
     } catch (err: any) {
       const errMsg = err?.message || 'Failed to initialize Three.js scene engine.';
-      setEngineError(errMsg);
-      try {
-        window.parent.postMessage(
-          {
-            type: 'NCH_PREVIEW_ERROR',
-            sceneId: normalizedScene.id,
-            error: errMsg,
-          },
-          '*'
-        );
-      } catch {}
+      handleEngineError(errMsg);
       return;
     }
 
@@ -219,7 +249,16 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
       engine.dispose();
       engineRef.current = null;
     };
-  }, [scene.id, importedAssets?.character?.sourceHtmlHash, importedAssets?.environment?.sourceHtmlHash]);
+  }, [
+    scene.id,
+    scene.updatedAt,
+    importedAssets?.character?.sourceHtmlHash,
+    importedAssets?.environment?.sourceHtmlHash,
+    importedAssets?.supportingCharacters?.length,
+    importedAssets?.vehicles?.length,
+    assetsLoading,
+    assetLoadError,
+  ]);
 
   // Sync mute state
   useEffect(() => {
@@ -468,6 +507,16 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
         </div>
       </div>
 
+      {/* Hydrating imported scene assets */}
+      {assetsLoading && !engineError && (
+        <div className="absolute inset-0 z-30 bg-slate-950/85 flex flex-col items-center justify-center p-6 text-center gap-3">
+          <span className="w-8 h-8 rounded-full border-2 border-slate-800 border-t-cyan-500 animate-spin" />
+          <span className="text-xs font-mono text-slate-300">
+            Loading imported scene assets...
+          </span>
+        </div>
+      )}
+
       {/* Engine initialization / missing asset error state */}
       {engineError && (
         <div className="absolute inset-0 z-30 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center gap-2">
@@ -489,11 +538,20 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
         <span>{stats.triangles.toLocaleString()} TRIS</span>
         <span className="text-slate-700">•</span>
         <span className="text-amber-400">{stats.activeCameraShot}</span>
-        {(scene.characterAsset || scene.environmentAsset) && (
+        {(normalizedScene.characterAsset || normalizedScene.environmentAsset || normalizedScene.characterAssetIds?.length) && (
           <>
             <span className="text-slate-700">•</span>
             <span className="text-emerald-400">
-              {[scene.characterAsset, scene.environmentAsset].filter(Boolean).join(' + ')}
+              {[
+                ...(normalizedScene.characterAssetIds && normalizedScene.characterAssetIds.length > 0
+                  ? normalizedScene.characterAssetIds
+                  : normalizedScene.characterAsset
+                  ? [normalizedScene.characterAsset]
+                  : []),
+                normalizedScene.environmentAsset || normalizedScene.environmentAssetId,
+              ]
+                .filter(Boolean)
+                .join(' + ')}
             </span>
           </>
         )}

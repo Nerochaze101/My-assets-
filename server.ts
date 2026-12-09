@@ -24,6 +24,7 @@ import { assetStore } from './src/server/assetStore.ts';
 import { startServerVideoRender, checkFfmpegCapabilities } from './src/server/videoRenderer.ts';
 import { validateAndSanitizeSceneSpec } from './src/sandbox/sandboxSecurity.ts';
 import { liveInspectionStore } from './src/server/liveInspectionStore.ts';
+import { ThreeSoftwareSceneRenderer } from './src/server/threeSoftwareRasterizer.ts';
 
 function escapeHtml(str: string): string {
   return str
@@ -409,11 +410,20 @@ app.post('/api/scenes', async (req: Request, res: Response) => {
     return res.status(400).json({ error: validation.errors.join('; ') });
   }
   const spec = { ...validation.sanitizedSpec };
+  let resolvedChar: any = null;
   let resolvedEnv: any = null;
-  if (spec.characterAsset && !(await assetStore.getAssetAsync(spec.characterAsset))) {
-    return res.status(400).json({
-      error: `Character asset "${spec.characterAsset}" is not registered. Import it first via POST /api/assets/import.`,
-    });
+  if (spec.characterAsset) {
+    resolvedChar = await assetStore.getAssetAsync(spec.characterAsset);
+    if (!resolvedChar) {
+      return res.status(400).json({
+        error: `Character asset "${spec.characterAsset}" is not registered. Import it first via POST /api/assets/import.`,
+      });
+    }
+    if (['environment', 'vehicle'].includes(String(resolvedChar.role).toLowerCase())) {
+      return res.status(400).json({
+        error: `Asset "${spec.characterAsset}" has role "${resolvedChar.role}" and cannot be attached as a character.`,
+      });
+    }
   }
   if (spec.environmentAsset) {
     resolvedEnv = await assetStore.getAssetAsync(spec.environmentAsset);
@@ -422,12 +432,23 @@ app.post('/api/scenes', async (req: Request, res: Response) => {
         error: `Environment asset "${spec.environmentAsset}" is not registered. Import it first via POST /api/assets/import.`,
       });
     }
+    if (String(resolvedEnv.role).toLowerCase() === 'character') {
+      return res.status(400).json({
+        error: `Asset "${spec.environmentAsset}" has role "${resolvedEnv.role}" and cannot be attached as an environment.`,
+      });
+    }
   }
   if (Array.isArray(spec.supportingCharacters)) {
     for (const sup of spec.supportingCharacters) {
-      if (!sup?.assetId || !(await assetStore.getAssetAsync(sup.assetId))) {
+      const supAsset = sup?.assetId ? await assetStore.getAssetAsync(sup.assetId) : undefined;
+      if (!supAsset) {
         return res.status(400).json({
           error: `Supporting character asset "${sup?.assetId || ''}" is not registered.`,
+        });
+      }
+      if (['environment', 'vehicle'].includes(String(supAsset.role).toLowerCase())) {
+        return res.status(400).json({
+          error: `Supporting asset "${sup.assetId}" has role "${supAsset.role}" and cannot be attached as a character.`,
         });
       }
     }
@@ -444,37 +465,68 @@ app.post('/api/scenes', async (req: Request, res: Response) => {
   if (Number(spec.autoNpcs) > 0 || spec.autoVehicles) {
     await assetStore.getAllAssetsAsync(false);
   }
-  if (!req.body?.camera && (spec.characterAsset || spec.environmentAsset)) {
-    const spawn = resolvedEnv?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
-    const envSize = resolvedEnv?.placementHints?.boundsSize || [8, 4, 8];
+  if (!req.body?.camera && (spec.characterAsset || spec.environmentAsset || spec.supportingCharacters?.length)) {
+    const placementSpawn = spec.characterPlacement?.position;
+    const envOffset = spec.environmentPlacement?.position || [0, 0, 0];
+    const rawSpawn = resolvedEnv?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
+    const spawn: [number, number, number] = Array.isArray(placementSpawn) && placementSpawn.length >= 3
+      ? [Number(placementSpawn[0]) || 0, Number(placementSpawn[1]) || 0, Number(placementSpawn[2]) || 0]
+      : [
+          (rawSpawn[0] || 0) + (Number(envOffset[0]) || 0),
+          (rawSpawn[1] || 0) + (Number(envOffset[1]) || 0),
+          (rawSpawn[2] || 0) + (Number(envOffset[2]) || 0),
+        ];
+    const envSize = resolvedEnv?.placementHints?.boundsSize ||
+      resolvedChar?.placementHints?.boundsSize || [6, 3, 6];
     const rawSpan = Math.max(envSize[0], envSize[2]);
     const clampedSpan = rawSpan > 80 ? 18 : rawSpan;
-    const dist = Math.max(4.5, Math.min(10.5, clampedSpan * 0.5));
+    const charHeight = resolvedChar?.placementHints?.boundsSize?.[1] || 1.9;
+    const dist = resolvedEnv
+      ? Math.max(4.5, Math.min(10.5, clampedSpan * 0.5))
+      : Math.max(2.6, Math.min(3.6, charHeight * 1.7));
+    const camY = resolvedEnv ? spawn[1] + 2.2 : spawn[1] + 1.5;
+    const estY = resolvedEnv ? spawn[1] + 2.8 : spawn[1] + 1.7;
+    const camXScale = resolvedEnv ? 0.85 : 0.55;
+    const estScale = resolvedEnv ? 1.1 : 0.95;
     spec.camera = {
       type: 'perspective',
       fov: 45,
-      position: [spawn[0] + dist * 0.85, spawn[1] + 2.6, spawn[2] + dist],
+      position: [spawn[0] + dist * camXScale, camY, spawn[2] + dist],
       target: [spawn[0], spawn[1] + 1.0, spawn[2]],
       shots: [
         {
           time: 0,
           name: 'Establishing Shot',
-          position: [spawn[0] + dist * 1.1, spawn[1] + 3.2, spawn[2] + dist * 1.1],
+          position: [spawn[0] + dist * estScale * camXScale, estY, spawn[2] + dist * estScale],
           target: [spawn[0], spawn[1] + 1.0, spawn[2]],
         },
         {
           time: Math.max(1.5, (Number(spec.duration) || 8) * 0.4),
           name: 'Character Medium Shot',
-          position: [spawn[0] + 2.2, spawn[1] + 1.55, spawn[2] + 2.8],
+          position: [spawn[0] + 1.6, spawn[1] + 1.5, spawn[2] + 2.4],
           target: [spawn[0], spawn[1] + 1.1, spawn[2]],
         },
       ],
     };
   }
   const scene = sceneStore.createScene(spec);
+  const resolvedForVerify = await sceneStore.resolveSceneAssetsAsync(scene);
+  const renderCheck = await ThreeSoftwareSceneRenderer.verifySceneWithAssetsAsync(scene, resolvedForVerify);
+  if (!renderCheck.ok) {
+    sceneStore.deleteScene(scene.id);
+    return res.status(400).json({ error: renderCheck.error || 'Imported asset attachment verification failed.' });
+  }
   const baseUrl = getBaseUrl(req);
   const preview = sceneStore.getPreviewResource(scene.id, baseUrl);
-  res.status(201).json({ scene, preview });
+  res.status(201).json({
+    scene,
+    preview,
+    environmentAssetId: scene.environmentAsset || null,
+    environmentAttached: renderCheck.environmentAttached,
+    characterAssetIds: scene.characterAssetIds || (scene.characterAsset ? [scene.characterAsset] : []),
+    charactersAttached: renderCheck.charactersAttached,
+    warnings: renderCheck.warnings,
+  });
 });
 
 app.put('/api/scenes/:id', (req: Request, res: Response) => {

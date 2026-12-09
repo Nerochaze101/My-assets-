@@ -107,10 +107,26 @@ export interface ImportedAsset {
 
 export interface CharacterPlacement {
   position?: [number, number, number];
+  rotation?: [number, number, number];
   rotationY?: number;
   scale?: number;
   roomName?: string;
   alignToFloor?: boolean;
+}
+
+export interface AssetTransformPlacement {
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+  rotationY?: number;
+  scale?: number;
+  roomName?: string;
+  alignToFloor?: boolean;
+}
+
+export interface AssetPlacementConfig extends AssetTransformPlacement {
+  environment?: AssetTransformPlacement;
+  character?: AssetTransformPlacement;
+  characters?: Record<string, AssetTransformPlacement> | AssetTransformPlacement[];
 }
 
 export interface SupportingCharacterSpec {
@@ -142,7 +158,11 @@ export interface SceneSpec {
   environment: 'studio' | 'night' | 'sunset' | 'cyberpunk' | 'dawn' | 'space';
   characterAsset?: string;
   environmentAsset?: string;
+  environmentAssetId?: string;
+  characterAssetIds?: string[];
   characterPlacement?: CharacterPlacement;
+  environmentPlacement?: AssetTransformPlacement;
+  assetPlacement?: AssetPlacementConfig;
   supportingCharacters?: SupportingCharacterSpec[];
   autoNpcs?: number;
   autoVehicles?: boolean;

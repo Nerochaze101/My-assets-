@@ -218,9 +218,26 @@ class SceneStore {
         : `scene-${slug}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
 
+    const envAssetId =
+      typeof spec.environmentAsset === 'string' && spec.environmentAsset.trim()
+        ? spec.environmentAsset.trim()
+        : typeof spec.environmentAssetId === 'string' && spec.environmentAssetId.trim()
+          ? spec.environmentAssetId.trim()
+          : undefined;
+
+    const charAssetIds = Array.isArray(spec.characterAssetIds)
+      ? spec.characterAssetIds.filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim())
+      : undefined;
+
+    const primaryCharAsset =
+      typeof spec.characterAsset === 'string' && spec.characterAsset.trim()
+        ? spec.characterAsset.trim()
+        : charAssetIds?.[0];
+
     const hasImportedAssets = Boolean(
-      spec.characterAsset ||
-        spec.environmentAsset ||
+      primaryCharAsset ||
+        envAssetId ||
+        (charAssetIds && charAssetIds.length > 0) ||
         (spec.supportingCharacters && spec.supportingCharacters.length > 0) ||
         (spec.vehicleAssets && spec.vehicleAssets.length > 0)
     );
@@ -235,16 +252,16 @@ class SceneStore {
       const allChars = assetStore
         .getAllAssets(false)
         .filter((a) => String(a.role).toLowerCase() === 'character');
-      const otherChars = allChars.filter((a) => a.id !== spec.characterAsset);
+      const otherChars = allChars.filter((a) => a.id !== primaryCharAsset);
       const sourcePool =
         otherChars.length > 0
           ? otherChars
-          : spec.characterAsset
-            ? allChars.filter((a) => a.id === spec.characterAsset)
+          : primaryCharAsset
+            ? allChars.filter((a) => a.id === primaryCharAsset)
             : allChars;
 
       if (sourcePool.length > 0) {
-        const envAsset = spec.environmentAsset ? assetStore.getAsset(spec.environmentAsset) : undefined;
+        const envAsset = envAssetId ? assetStore.getAsset(envAssetId) : undefined;
         const baseSpawn = spec.characterPlacement?.position ||
           envAsset?.placementHints?.suggestedSpawnPosition || [0, 0, 5.5];
         const floorY = envAsset?.placementHints?.suggestedFloorY ?? 0;
@@ -315,7 +332,7 @@ class SceneStore {
       }
       const alreadyHasCar = baseObjects.some((o) => o.geometry?.shape === 'car');
       if (vehicleAssets.length === 0 && !alreadyHasCar) {
-        baseObjects.push(...buildMatchingAutoVehicles(spec));
+        baseObjects.push(...buildMatchingAutoVehicles({ ...spec, environmentAsset: envAssetId }));
       }
     }
 
@@ -326,9 +343,13 @@ class SceneStore {
       duration: Math.max(1, Math.min(Number(spec.duration) || 8, 120)),
       fps: Math.max(15, Math.min(Number(spec.fps) || 30, 60)),
       environment: spec.environment || 'studio',
-      characterAsset: spec.characterAsset,
-      environmentAsset: spec.environmentAsset,
+      characterAsset: primaryCharAsset,
+      environmentAsset: envAssetId,
+      environmentAssetId: envAssetId,
+      characterAssetIds: charAssetIds,
       characterPlacement: spec.characterPlacement,
+      environmentPlacement: spec.environmentPlacement,
+      assetPlacement: spec.assetPlacement,
       supportingCharacters: supportingCharacters.length > 0 ? supportingCharacters : undefined,
       autoNpcs: autoNpcCount > 0 ? autoNpcCount : undefined,
       autoVehicles: Boolean(spec.autoVehicles) || undefined,
@@ -403,22 +424,41 @@ class SceneStore {
     const supportingCharacters: ResolvedSupportingCharacter[] = [];
     const vehicles: ImportedAsset[] = [];
 
-    if (scene.characterAsset) {
-      character = assetStore.getAsset(scene.characterAsset);
-      if (!character) {
-        missing.push(`characterAsset "${scene.characterAsset}" is not registered`);
+    const charId = scene.characterAsset || scene.characterAssetIds?.[0];
+    const envId = scene.environmentAsset || scene.environmentAssetId;
+
+    if (charId) {
+      const candidate = assetStore.getAsset(charId);
+      if (!candidate) {
+        missing.push(`characterAsset "${charId}" is not registered`);
+      } else if (['environment', 'vehicle'].includes(String(candidate.role).toLowerCase())) {
+        missing.push(`characterAsset "${charId}" has incompatible role "${candidate.role}"`);
+      } else if (!candidate.scriptModuleCode?.trim()) {
+        missing.push(`characterAsset "${charId}" has empty scriptModuleCode`);
+      } else {
+        character = candidate;
       }
     }
-    if (scene.environmentAsset) {
-      environment = assetStore.getAsset(scene.environmentAsset);
-      if (!environment) {
-        missing.push(`environmentAsset "${scene.environmentAsset}" is not registered`);
+    if (envId) {
+      const candidate = assetStore.getAsset(envId);
+      if (!candidate) {
+        missing.push(`environmentAsset "${envId}" is not registered`);
+      } else if (String(candidate.role).toLowerCase() === 'character') {
+        missing.push(`environmentAsset "${envId}" has incompatible role "${candidate.role}"`);
+      } else if (!candidate.scriptModuleCode?.trim()) {
+        missing.push(`environmentAsset "${envId}" has empty scriptModuleCode`);
+      } else {
+        environment = candidate;
       }
     }
     for (const sup of scene.supportingCharacters || []) {
       const supAsset = assetStore.getAsset(sup.assetId);
       if (!supAsset) {
         missing.push(`supportingCharacter "${sup.assetId}" is not registered`);
+      } else if (['environment', 'vehicle'].includes(String(supAsset.role).toLowerCase())) {
+        missing.push(`supportingCharacter "${sup.assetId}" has incompatible role "${supAsset.role}"`);
+      } else if (!supAsset.scriptModuleCode?.trim()) {
+        missing.push(`supportingCharacter "${sup.assetId}" has empty scriptModuleCode`);
       } else {
         supportingCharacters.push({
           asset: supAsset,
@@ -437,6 +477,8 @@ class SceneStore {
       const vAsset = assetStore.getAsset(vid);
       if (!vAsset) {
         missing.push(`vehicleAsset "${vid}" is not registered`);
+      } else if (!vAsset.scriptModuleCode?.trim()) {
+        missing.push(`vehicleAsset "${vid}" has empty scriptModuleCode`);
       } else {
         vehicles.push(vAsset);
       }
@@ -452,22 +494,41 @@ class SceneStore {
     const supportingCharacters: ResolvedSupportingCharacter[] = [];
     const vehicles: ImportedAsset[] = [];
 
-    if (scene.characterAsset) {
-      character = await assetStore.getAssetAsync(scene.characterAsset);
-      if (!character) {
-        missing.push(`characterAsset "${scene.characterAsset}" is not registered`);
+    const charId = scene.characterAsset || scene.characterAssetIds?.[0];
+    const envId = scene.environmentAsset || scene.environmentAssetId;
+
+    if (charId) {
+      const candidate = await assetStore.getAssetAsync(charId);
+      if (!candidate) {
+        missing.push(`characterAsset "${charId}" is not registered`);
+      } else if (['environment', 'vehicle'].includes(String(candidate.role).toLowerCase())) {
+        missing.push(`characterAsset "${charId}" has incompatible role "${candidate.role}"`);
+      } else if (!candidate.scriptModuleCode?.trim()) {
+        missing.push(`characterAsset "${charId}" has empty scriptModuleCode`);
+      } else {
+        character = candidate;
       }
     }
-    if (scene.environmentAsset) {
-      environment = await assetStore.getAssetAsync(scene.environmentAsset);
-      if (!environment) {
-        missing.push(`environmentAsset "${scene.environmentAsset}" is not registered`);
+    if (envId) {
+      const candidate = await assetStore.getAssetAsync(envId);
+      if (!candidate) {
+        missing.push(`environmentAsset "${envId}" is not registered`);
+      } else if (String(candidate.role).toLowerCase() === 'character') {
+        missing.push(`environmentAsset "${envId}" has incompatible role "${candidate.role}"`);
+      } else if (!candidate.scriptModuleCode?.trim()) {
+        missing.push(`environmentAsset "${envId}" has empty scriptModuleCode`);
+      } else {
+        environment = candidate;
       }
     }
     for (const sup of scene.supportingCharacters || []) {
       const supAsset = await assetStore.getAssetAsync(sup.assetId);
       if (!supAsset) {
         missing.push(`supportingCharacter "${sup.assetId}" is not registered`);
+      } else if (['environment', 'vehicle'].includes(String(supAsset.role).toLowerCase())) {
+        missing.push(`supportingCharacter "${sup.assetId}" has incompatible role "${supAsset.role}"`);
+      } else if (!supAsset.scriptModuleCode?.trim()) {
+        missing.push(`supportingCharacter "${sup.assetId}" has empty scriptModuleCode`);
       } else {
         supportingCharacters.push({
           asset: supAsset,
@@ -486,6 +547,8 @@ class SceneStore {
       const vAsset = await assetStore.getAssetAsync(vid);
       if (!vAsset) {
         missing.push(`vehicleAsset "${vid}" is not registered`);
+      } else if (!vAsset.scriptModuleCode?.trim()) {
+        missing.push(`vehicleAsset "${vid}" has empty scriptModuleCode`);
       } else {
         vehicles.push(vAsset);
       }

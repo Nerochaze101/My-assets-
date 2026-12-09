@@ -3,11 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'fs';
+import path from 'path';
 import type { ImportedAsset } from '../types/scene.ts';
 import { extractAndVerifyHtmlAsset, normalizeCategoryRole, type ExtractHtmlAssetInput } from './htmlAssetExtractor.ts';
 import { postgresAssetStore, initDatabase, isDatabaseConfigured } from './postgresAssetStore.ts';
 
 const BUILTIN_CATEGORIES = ['character', 'environment', 'vehicle', 'prop'];
+const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
+const ASSETS_FILE = path.join(DATA_DIR, 'assets.json');
 
 class HybridAssetStore {
   private memoryCache: Map<string, ImportedAsset> = new Map();
@@ -16,7 +20,51 @@ class HybridAssetStore {
   private initPromise: Promise<void> | null = null;
 
   constructor() {
+    this.loadFromDisk();
     void this.ensureInitialized();
+  }
+
+  private loadFromDisk() {
+    try {
+      if (!fs.existsSync(ASSETS_FILE)) return;
+      const raw = fs.readFileSync(ASSETS_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      const list: ImportedAsset[] = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.assets)
+          ? parsed.assets
+          : [];
+      for (const asset of list) {
+        if (asset && asset.id) {
+          this.memoryCache.set(asset.id, asset);
+          this.customCategories.add(normalizeCategoryRole(asset.role));
+        }
+      }
+      if (Array.isArray(parsed?.categories)) {
+        for (const cat of parsed.categories) {
+          if (typeof cat === 'string' && cat.trim()) {
+            this.customCategories.add(normalizeCategoryRole(cat));
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('HybridAssetStore disk load warning:', err);
+    }
+  }
+
+  private saveToDisk() {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const payload = {
+        categories: Array.from(this.customCategories),
+        assets: Array.from(this.memoryCache.values()),
+      };
+      fs.writeFileSync(ASSETS_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal in read-only environments
+    }
   }
 
   public ensureInitialized(): Promise<void> {
@@ -24,6 +72,7 @@ class HybridAssetStore {
     if (!this.initPromise) {
       this.initPromise = (async () => {
         try {
+          this.loadFromDisk();
           if (isDatabaseConfigured()) {
             await initDatabase();
             const dbAssets = await postgresAssetStore.getAllAssets(true);
@@ -119,6 +168,7 @@ class HybridAssetStore {
     };
 
     this.memoryCache.set(saved.id, saved);
+    this.saveToDisk();
 
     if (isDatabaseConfigured()) {
       try {
@@ -132,7 +182,11 @@ class HybridAssetStore {
   }
 
   public async deleteAssetAsync(id: string): Promise<boolean> {
+    await this.ensureInitialized();
     const ok = this.memoryCache.delete(id);
+    if (ok) {
+      this.saveToDisk();
+    }
     if (isDatabaseConfigured()) {
       try {
         const dbOk = await postgresAssetStore.deleteAsset(id);
@@ -146,6 +200,9 @@ class HybridAssetStore {
 
   public deleteAsset(id: string): boolean {
     const ok = this.memoryCache.delete(id);
+    if (ok) {
+      this.saveToDisk();
+    }
     if (isDatabaseConfigured()) {
       postgresAssetStore.deleteAsset(id).catch(() => {});
     }

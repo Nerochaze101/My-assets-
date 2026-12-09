@@ -47,6 +47,7 @@ export default function App() {
   const [scenes, setScenes] = useState<SceneSpec[]>(DEFAULT_SCENES);
   const [selectedSceneId, setSelectedSceneId] = useState<string>('bedroom-wakeup');
   const [importedAssetsMap, setImportedAssetsMap] = useState<Record<string, ImportedAssetsBundle>>({});
+  const [sceneAssetsError, setSceneAssetsError] = useState<Record<string, string>>({});
   const [_serverOnline, setServerOnline] = useState<boolean>(true);
 
   // Load scenes from server API
@@ -73,23 +74,41 @@ export default function App() {
   }, []);
 
   const currentScene = scenes.find((s) => s.id === selectedSceneId) || scenes[0];
+  const currentSceneNeedsAssets = Boolean(
+    currentScene &&
+      (currentScene.characterAsset ||
+        currentScene.characterAssetIds?.length ||
+        currentScene.environmentAsset ||
+        currentScene.environmentAssetId ||
+        currentScene.supportingCharacters?.length ||
+        currentScene.vehicleAssets?.length)
+  );
 
   // Hydrate imported assets when selecting a composed scene
   useEffect(() => {
-    if (
-      !currentScene ||
-      (!currentScene.characterAsset &&
-        !currentScene.environmentAsset &&
-        !currentScene.supportingCharacters?.length &&
-        !currentScene.vehicleAssets?.length)
-    ) {
+    if (!currentScene || !currentSceneNeedsAssets) {
       return;
     }
-    if (importedAssetsMap[currentScene.id]) return;
+    if (importedAssetsMap[currentScene.id] || sceneAssetsError[currentScene.id]) return;
 
+    let cancelled = false;
     fetch(`/api/scenes/${encodeURIComponent(currentScene.id)}`)
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.error || `Failed to load assets for scene "${currentScene.id}"`);
+        }
+        return body;
+      })
       .then((data) => {
+        if (cancelled) return;
+        if (Array.isArray(data.missingAssets) && data.missingAssets.length > 0) {
+          setSceneAssetsError((prev) => ({
+            ...prev,
+            [currentScene.id]: `Missing imported scene assets: ${data.missingAssets.join('; ')}`,
+          }));
+          return;
+        }
         if (data?.importedAssets) {
           setImportedAssetsMap((prev) => ({
             ...prev,
@@ -97,14 +116,22 @@ export default function App() {
           }));
         }
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        if (cancelled) return;
+        setSceneAssetsError((prev) => ({
+          ...prev,
+          [currentScene.id]: err?.message || `Failed to hydrate assets for scene "${currentScene.id}"`,
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     currentScene?.id,
-    currentScene?.characterAsset,
-    currentScene?.environmentAsset,
-    currentScene?.supportingCharacters?.length,
-    currentScene?.vehicleAssets?.length,
+    currentSceneNeedsAssets,
     importedAssetsMap,
+    sceneAssetsError,
   ]);
 
   const handleUpdateScene = (updates: Partial<SceneSpec>) => {
@@ -328,6 +355,12 @@ export default function App() {
                   key={currentScene.id}
                   scene={currentScene}
                   importedAssets={importedAssetsMap[currentScene.id]}
+                  assetsLoading={Boolean(
+                    currentSceneNeedsAssets &&
+                      !importedAssetsMap[currentScene.id] &&
+                      !sceneAssetsError[currentScene.id]
+                  )}
+                  assetLoadError={sceneAssetsError[currentScene.id]}
                   onSceneChange={(id) => setSelectedSceneId(id)}
                 />
               </div>

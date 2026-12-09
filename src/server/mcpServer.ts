@@ -31,13 +31,14 @@ When the user attaches or uploads standalone Three.js .html or .js files in chat
 4. MULTI-CHARACTER SELECTION & NPC VARIETY: When creating a scene, call \`list_scene_assets\` to list all characters, let the user select main and supporting characters, and automatically generate diverse NPCs by cloning character rigs with varied clothing colors, outfits, scaling, and poses so they never look identical.
 5. EXACT ENVIRONMENT MATCHING: List the available environment styles from \`list_scene_assets\`, let the user pick their preferred environment, and use the exact details, geometry hints, lighting, and textures from that environment asset to build and compose the scene.
 6. AUTOMATIC MATCHING VEHICLES & PROPS: Automatically incorporate matching vehicles (e.g. cyberpunk cars, sedans, futuristic pods) and props that match the chosen environment style into the scene.
-7. RENDER & EXPORT: Call \`create_scene\` -> \`render_video\` (MP4) -> \`get_render_status\` until completed, and return the interactive preview + video download URL.`;
+7. ATTACH IMPORTED ASSETS EXPLICITLY: When calling \`create_scene\`, pass registered asset IDs from \`list_scene_assets\` using \`environmentAssetId\` (and/or \`environmentAsset\`), \`characterAssetIds\` array (and/or \`characterAsset\`), and optional \`assetPlacement\` transform overrides.
+8. RENDER & EXPORT: Call \`create_scene\` -> \`render_video\` (MP4) -> \`get_render_status\` until completed, and return the interactive preview + video download URL.`;
 
 export const MCP_TOOLS = [
   {
     name: 'create_scene',
     description:
-      'Creates a 3D Three.js scene and interactive preview. If the user uploaded Three.js HTML files in chat, either call import_html_asset first and pass characterAsset/environmentAsset IDs here, OR pass the full file text directly in characterHtml / environmentHtml (never pass /mnt/data/... paths). Always returns sceneId and an interactive MCP App preview.',
+      'Creates a 3D Three.js scene and interactive preview. Attach registered imported HTML assets using environmentAssetId, characterAssetIds (or legacy characterAsset / environmentAsset), and optional assetPlacement transforms — OR pass full HTML source text in characterHtml / environmentHtml (never pass /mnt/data/... paths). Always returns sceneId, environmentAttached, charactersAttached, warnings, and an interactive MCP App preview.',
     _meta: {
       ui: {
         resourceUri: UI_TEMPLATE_URI,
@@ -73,13 +74,58 @@ export const MCP_TOOLS = [
           description: 'Lighting and reflection environment preset',
           default: 'dawn',
         },
+        environmentAssetId: {
+          type: 'string',
+          description: 'Registered asset ID of an imported Three.js HTML environment to attach (e.g. "house-environment-and-tree")',
+        },
+        characterAssetIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Array of registered asset IDs of imported Three.js HTML characters to attach (e.g. ["john"])',
+        },
+        assetPlacement: {
+          type: 'object',
+          description: 'Optional transforms/placement overrides for attached environment and characters (supports position, rotation, rotationY, scale, roomName, alignToFloor, or nested environment/character/characters keys)',
+          properties: {
+            position: { type: 'array', items: { type: 'number' } },
+            rotation: { type: 'array', items: { type: 'number' } },
+            rotationY: { type: 'number' },
+            scale: { type: 'number' },
+            roomName: { type: 'string' },
+            alignToFloor: { type: 'boolean', default: true },
+            environment: {
+              type: 'object',
+              properties: {
+                position: { type: 'array', items: { type: 'number' } },
+                rotation: { type: 'array', items: { type: 'number' } },
+                rotationY: { type: 'number' },
+                scale: { type: 'number' },
+              },
+            },
+            character: {
+              type: 'object',
+              properties: {
+                position: { type: 'array', items: { type: 'number' } },
+                rotation: { type: 'array', items: { type: 'number' } },
+                rotationY: { type: 'number' },
+                scale: { type: 'number' },
+                roomName: { type: 'string' },
+                alignToFloor: { type: 'boolean', default: true },
+              },
+            },
+            characters: {
+              type: 'object',
+              description: 'Optional map of character assetId -> placement overrides when multiple characterAssetIds are provided',
+            },
+          },
+        },
         characterAsset: {
           type: 'string',
-          description: 'Registered asset ID of an imported Three.js HTML character (e.g. "john-character")',
+          description: 'Legacy alias for primary registered character asset ID (e.g. "john")',
         },
         environmentAsset: {
           type: 'string',
-          description: 'Registered asset ID of an imported Three.js HTML environment (e.g. "house-environment")',
+          description: 'Legacy alias for registered environment asset ID (e.g. "house-environment-and-tree")',
         },
         characterHtml: {
           type: 'string',
@@ -94,6 +140,7 @@ export const MCP_TOOLS = [
           description: 'Placement and floor-alignment overrides for characterAsset inside environmentAsset',
           properties: {
             position: { type: 'array', items: { type: 'number' } },
+            rotation: { type: 'array', items: { type: 'number' } },
             rotationY: { type: 'number' },
             scale: { type: 'number' },
             roomName: { type: 'string' },
@@ -697,8 +744,17 @@ export async function executeTool(
     case 'create_scene': {
       let specInput = { ...args };
 
+      const hasInitialCharId = Boolean(
+        (typeof specInput.characterAsset === 'string' && specInput.characterAsset.trim()) ||
+          (Array.isArray(specInput.characterAssetIds) && specInput.characterAssetIds.some((c: any) => typeof c === 'string' && c.trim()))
+      );
+      const hasInitialEnvId = Boolean(
+        (typeof specInput.environmentAsset === 'string' && specInput.environmentAsset.trim()) ||
+          (typeof specInput.environmentAssetId === 'string' && specInput.environmentAssetId.trim())
+      );
+
       // Allow seamless one-step inline HTML/JS asset import directly on create_scene when ChatGPT passes uploaded files
-      if (typeof specInput.characterHtml === 'string' && specInput.characterHtml.trim() && !specInput.characterAsset) {
+      if (typeof specInput.characterHtml === 'string' && specInput.characterHtml.trim() && !hasInitialCharId) {
         try {
           const importedChar = await assetStore.importHtmlAssetAsync({
             html: specInput.characterHtml,
@@ -719,7 +775,7 @@ export async function executeTool(
           });
         }
       }
-      if (typeof specInput.environmentHtml === 'string' && specInput.environmentHtml.trim() && !specInput.environmentAsset) {
+      if (typeof specInput.environmentHtml === 'string' && specInput.environmentHtml.trim() && !hasInitialEnvId) {
         try {
           const importedEnv = await assetStore.importHtmlAssetAsync({
             html: specInput.environmentHtml,
@@ -743,20 +799,42 @@ export async function executeTool(
       delete specInput.characterHtml;
       delete specInput.environmentHtml;
 
+      const requestedEnvId =
+        (typeof specInput.environmentAsset === 'string' && specInput.environmentAsset.trim()) ||
+        (typeof specInput.environmentAssetId === 'string' && specInput.environmentAssetId.trim()) ||
+        '';
+      if (requestedEnvId) {
+        specInput.environmentAsset = requestedEnvId;
+        specInput.environmentAssetId = requestedEnvId;
+      }
+
+      const requestedCharIds: string[] = Array.isArray(specInput.characterAssetIds)
+        ? specInput.characterAssetIds
+            .filter((c: any) => typeof c === 'string' && c.trim())
+            .map((c: string) => c.trim())
+        : [];
+      const requestedPrimaryCharId =
+        (typeof specInput.characterAsset === 'string' && specInput.characterAsset.trim()) ||
+        requestedCharIds[0] ||
+        '';
+      if (requestedPrimaryCharId) {
+        specInput.characterAsset = requestedPrimaryCharId;
+      }
+
       const hasAssetRefs = Boolean(
-        specInput.characterAsset ||
-          specInput.environmentAsset ||
+        requestedPrimaryCharId ||
+          requestedEnvId ||
+          requestedCharIds.length > 0 ||
           (Array.isArray(specInput.supportingCharacters) && specInput.supportingCharacters.length > 0) ||
           (Array.isArray(specInput.vehicleAssets) && specInput.vehicleAssets.length > 0)
       );
 
-      // Verify explicit characterAsset / environmentAsset / supportingCharacters / vehicleAssets strictly
+      // Verify explicit environmentAssetId / characterAssetIds / legacy characterAsset / environmentAsset / supportingCharacters / vehicleAssets strictly
       let resolvedCharacter = undefined;
       let resolvedEnvironment = undefined;
 
-      if (specInput.characterAsset) {
-        const charId = String(specInput.characterAsset).trim();
-        resolvedCharacter = await assetStore.getAssetAsync(charId);
+      if (requestedPrimaryCharId) {
+        resolvedCharacter = await assetStore.getAssetAsync(requestedPrimaryCharId);
         if (!resolvedCharacter) {
           const available = (await assetStore.getAllAssetsAsync(false))
             .filter((a) => String(a.role).toLowerCase() === 'character')
@@ -766,16 +844,53 @@ export async function executeTool(
             content: [
               {
                 type: 'text',
-                text: `Character asset "${charId}" is not registered. Import it first via POST /api/assets/import or import_html_asset. Available character assets: ${available.length ? available.join(', ') : 'none'}.`,
+                text: `Character asset "${requestedPrimaryCharId}" is not registered. Import it first via POST /api/assets/import or import_html_asset. Available character assets: ${available.length ? available.join(', ') : 'none'}.`,
+              },
+            ],
+          });
+        }
+        if (['environment', 'vehicle'].includes(String(resolvedCharacter.role).toLowerCase())) {
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Asset "${requestedPrimaryCharId}" has role "${resolvedCharacter.role}" and cannot be attached as a character.`,
               },
             ],
           });
         }
       }
 
-      if (specInput.environmentAsset) {
-        const envId = String(specInput.environmentAsset).trim();
-        resolvedEnvironment = await assetStore.getAssetAsync(envId);
+      for (const extraCharId of requestedCharIds) {
+        if (extraCharId === requestedPrimaryCharId) continue;
+        const extraChar = await assetStore.getAssetAsync(extraCharId);
+        if (!extraChar) {
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Character asset "${extraCharId}" in characterAssetIds is not registered. Call list_scene_assets first.`,
+              },
+            ],
+          });
+        }
+        if (['environment', 'vehicle'].includes(String(extraChar.role).toLowerCase())) {
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Asset "${extraCharId}" in characterAssetIds has role "${extraChar.role}" and cannot be attached as a character.`,
+              },
+            ],
+          });
+        }
+      }
+
+      if (requestedEnvId) {
+        resolvedEnvironment = await assetStore.getAssetAsync(requestedEnvId);
         if (!resolvedEnvironment) {
           const available = (await assetStore.getAllAssetsAsync(false))
             .filter((a) => String(a.role).toLowerCase() === 'environment')
@@ -785,7 +900,18 @@ export async function executeTool(
             content: [
               {
                 type: 'text',
-                text: `Environment asset "${envId}" is not registered. Import it first via POST /api/assets/import or import_html_asset. Available environment assets: ${available.length ? available.join(', ') : 'none'}.`,
+                text: `Environment asset "${requestedEnvId}" is not registered. Import it first via POST /api/assets/import or import_html_asset. Available environment assets: ${available.length ? available.join(', ') : 'none'}.`,
+              },
+            ],
+          });
+        }
+        if (String(resolvedEnvironment.role).toLowerCase() === 'character') {
+          return validateResult({
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Asset "${requestedEnvId}" has role "${resolvedEnvironment.role}" and cannot be attached as an environment.`,
               },
             ],
           });
@@ -795,13 +921,25 @@ export async function executeTool(
       if (Array.isArray(specInput.supportingCharacters)) {
         for (const sup of specInput.supportingCharacters) {
           const supId = String(sup?.assetId || '').trim();
-          if (!supId || !(await assetStore.getAssetAsync(supId))) {
+          const supAsset = supId ? await assetStore.getAssetAsync(supId) : undefined;
+          if (!supAsset) {
             return validateResult({
               isError: true,
               content: [
                 {
                   type: 'text',
                   text: `Supporting character asset "${supId}" is not registered. Call list_scene_assets first.`,
+                },
+              ],
+            });
+          }
+          if (['environment', 'vehicle'].includes(String(supAsset.role).toLowerCase())) {
+            return validateResult({
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `Supporting asset "${supId}" has role "${supAsset.role}" and cannot be attached as a character.`,
                 },
               ],
             });
@@ -833,26 +971,47 @@ export async function executeTool(
 
       // Generate smart camera framing from imported environment/character bounds if no explicit camera provided
       if (hasAssetRefs && !specInput.camera) {
-        const spawn = resolvedEnvironment?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
-        const envSize = resolvedEnvironment?.placementHints?.boundsSize || [8, 4, 8];
+        const placementSpawn =
+          specInput.assetPlacement?.character?.position ||
+          specInput.assetPlacement?.position ||
+          specInput.characterPlacement?.position;
+        const envOffset =
+          specInput.assetPlacement?.environment?.position || specInput.environmentPlacement?.position || [0, 0, 0];
+        const rawSpawn = resolvedEnvironment?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
+        const spawn: [number, number, number] = Array.isArray(placementSpawn) && placementSpawn.length >= 3
+          ? [Number(placementSpawn[0]) || 0, Number(placementSpawn[1]) || 0, Number(placementSpawn[2]) || 0]
+          : [
+              (rawSpawn[0] || 0) + (Number(envOffset[0]) || 0),
+              (rawSpawn[1] || 0) + (Number(envOffset[1]) || 0),
+              (rawSpawn[2] || 0) + (Number(envOffset[2]) || 0),
+            ];
+        const envSize = resolvedEnvironment?.placementHints?.boundsSize ||
+          resolvedCharacter?.placementHints?.boundsSize || [6, 3, 6];
         const rawSpan = Math.max(envSize[0], envSize[2]);
         const clampedSpan = rawSpan > 80 ? 18 : rawSpan;
-        const dist = Math.max(4.5, Math.min(10.5, clampedSpan * 0.5));
+        const charHeight = resolvedCharacter?.placementHints?.boundsSize?.[1] || 1.9;
+        const dist = resolvedEnvironment
+          ? Math.max(4.5, Math.min(10.5, clampedSpan * 0.5))
+          : Math.max(2.6, Math.min(3.6, charHeight * 1.7));
+        const camY = resolvedEnvironment ? spawn[1] + 2.2 : spawn[1] + 1.5;
+        const estY = resolvedEnvironment ? spawn[1] + 2.8 : spawn[1] + 1.7;
+        const camXScale = resolvedEnvironment ? 0.85 : 0.55;
+        const estScale = resolvedEnvironment ? 1.1 : 0.95;
         specInput.camera = {
           fov: 45,
-          position: [spawn[0] + dist * 0.85, spawn[1] + 2.6, spawn[2] + dist],
+          position: [spawn[0] + dist * camXScale, camY, spawn[2] + dist],
           target: [spawn[0], spawn[1] + 1.0, spawn[2]],
           shots: [
             {
               time: 0,
               name: 'Establishing Shot',
-              position: [spawn[0] + dist * 1.1, spawn[1] + 3.2, spawn[2] + dist * 1.1],
+              position: [spawn[0] + dist * estScale * camXScale, estY, spawn[2] + dist * estScale],
               target: [spawn[0], spawn[1] + 1.0, spawn[2]],
             },
             {
               time: Math.max(1.5, (Number(specInput.duration) || 8) * 0.4),
               name: 'Character Medium Shot',
-              position: [spawn[0] + 2.2, spawn[1] + 1.55, spawn[2] + 2.8],
+              position: [spawn[0] + 1.6, spawn[1] + 1.5, spawn[2] + 2.4],
               target: [spawn[0], spawn[1] + 1.1, spawn[2]],
             },
           ],
@@ -902,15 +1061,17 @@ export async function executeTool(
         args.id ? validation.sanitizedSpec : specWithoutId
       );
 
-      // Verify that renderer can initialize this 3D scene specification without throwing
-      const renderCheck = ThreeSoftwareSceneRenderer.verifyScene(scene);
+      // Verify full scene graph AND actual imported asset instantiation/attachment before reporting ready
+      const resolvedForVerify = await sceneStore.resolveSceneAssetsAsync(scene);
+      const renderCheck = await ThreeSoftwareSceneRenderer.verifySceneWithAssetsAsync(scene, resolvedForVerify);
       if (!renderCheck.ok) {
+        sceneStore.deleteScene(scene.id);
         return validateResult({
           isError: true,
           content: [
             {
               type: 'text',
-              text: `Scene creation rejected: 3D renderer failed to initialize scene graph (${renderCheck.error}).`,
+              text: `Scene creation rejected: imported asset attachment or 3D initialization failed (${renderCheck.error}).`,
             },
           ],
         });
@@ -918,6 +1079,7 @@ export async function executeTool(
 
       const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl)!;
       const previewUrl = previewResource.metadata.interactiveUrl;
+      const charIdsOut = scene.characterAssetIds || (scene.characterAsset ? [scene.characterAsset] : []);
 
       const structuredSummary = {
         sceneId: scene.id,
@@ -926,8 +1088,13 @@ export async function executeTool(
         duration: scene.duration,
         fps: scene.fps,
         environment: scene.environment,
-        characterAsset: scene.characterAsset || null,
+        environmentAssetId: scene.environmentAsset || null,
         environmentAsset: scene.environmentAsset || null,
+        environmentAttached: renderCheck.environmentAttached,
+        characterAsset: scene.characterAsset || null,
+        characterAssetIds: charIdsOut,
+        charactersAttached: renderCheck.charactersAttached,
+        warnings: renderCheck.warnings,
         supportingCharactersCount: scene.supportingCharacters?.length || 0,
         autoNpcs: scene.autoNpcs || 0,
         autoVehicles: Boolean(scene.autoVehicles),
@@ -949,7 +1116,7 @@ export async function executeTool(
         content: [
           {
             type: 'text',
-            text: `3D Three.js scene created and persisted.\n\nScene ID: ${scene.id}\nTitle: ${scene.title}\nDuration: ${scene.duration}s\nEnvironment: ${scene.environment}\n${scene.characterAsset ? `Character Asset: ${scene.characterAsset} (${resolvedCharacter?.stats.meshCount} meshes)\n` : ''}${scene.environmentAsset ? `Environment Asset: ${scene.environmentAsset} (${resolvedEnvironment?.stats.meshCount} meshes)\n` : ''}Interactive Preview: ${previewUrl}\n\n${JSON.stringify(structuredSummary, null, 2)}`,
+            text: `3D Three.js scene created and persisted.\n\nScene ID: ${scene.id}\nTitle: ${scene.title}\nDuration: ${scene.duration}s\nEnvironment: ${scene.environment}\n${scene.environmentAsset ? `Environment Asset: ${scene.environmentAsset} (attached=${renderCheck.environmentAttached}, ${renderCheck.environmentMeshes} meshes)\n` : ''}${charIdsOut.length ? `Character Assets: ${charIdsOut.join(', ')} (attached=${renderCheck.charactersAttached}, ${renderCheck.characterMeshes} meshes, ${renderCheck.characterClips} clips)\n` : ''}${renderCheck.warnings.length ? `Warnings: ${renderCheck.warnings.join('; ')}\n` : ''}Interactive Preview: ${previewUrl}\n\n${JSON.stringify(structuredSummary, null, 2)}`,
           },
           {
             type: 'resource',
@@ -1136,7 +1303,11 @@ export async function executeTool(
         status: 'ready',
         duration: scene.duration,
         characterAsset: scene.characterAsset || null,
+        characterAssetIds: scene.characterAssetIds || (scene.characterAsset ? [scene.characterAsset] : []),
+        charactersAttached: Boolean(resolved.character || resolved.supportingCharacters.length > 0),
         environmentAsset: scene.environmentAsset || null,
+        environmentAssetId: scene.environmentAsset || null,
+        environmentAttached: Boolean(resolved.environment),
         previewUrl,
         mcpResourceUri: previewResource.uri,
         uiResourceUri: UI_TEMPLATE_URI,

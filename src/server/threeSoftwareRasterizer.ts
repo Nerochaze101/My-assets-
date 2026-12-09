@@ -122,6 +122,7 @@ function toSupportingModules(raw?: any[]): SupportingCharacterModuleInput[] | un
     id: sc.asset ? sc.asset.id : sc.id || `sc-${idx + 1}`,
     scriptModuleCode: sc.asset ? sc.asset.scriptModuleCode : sc.scriptModuleCode || '',
     factoryName: sc.asset ? sc.asset.factoryName : sc.factoryName,
+    extractionMode: sc.asset ? sc.asset.extractionMode : sc.extractionMode,
     label: sc.label,
     isNpc: sc.isNpc,
     outfitVariant: sc.outfitVariant,
@@ -139,6 +140,7 @@ function toVehicleModules(raw?: any[]): VehicleModuleInput[] | undefined {
     id: v.id || `veh-${idx + 1}`,
     scriptModuleCode: v.scriptModuleCode || '',
     factoryName: v.factoryName,
+    extractionMode: v.extractionMode,
     position: toVec3Tuple(v.position, [idx === 0 ? 5.2 : -5.5 - idx * 2, 0, 12.5]),
     rotationY: v.rotationY,
     scale: v.scale,
@@ -168,6 +170,7 @@ export class ThreeSoftwareSceneRenderer {
       environment?: ImportedAsset;
       supportingCharacters?: any[];
       vehicles?: any[];
+      missing?: string[];
     },
     skipSyncCompose = false
   ) {
@@ -250,17 +253,34 @@ export class ThreeSoftwareSceneRenderer {
     ) {
       const charAsset = resolvedAssets?.character;
       const envAsset = resolvedAssets?.environment;
+      if (spec.characterAsset && !charAsset) {
+        throw new Error(`Missing required characterAsset "${spec.characterAsset}" during scene instantiation.`);
+      }
+      if (spec.environmentAsset && !envAsset) {
+        throw new Error(`Missing required environmentAsset "${spec.environmentAsset}" during scene instantiation.`);
+      }
       this.applyComposedAssets(
         composeSceneAssets(THREE, {
           characterModule: charAsset
-            ? { scriptModuleCode: charAsset.scriptModuleCode, factoryName: charAsset.factoryName }
+            ? {
+                id: charAsset.id,
+                scriptModuleCode: charAsset.scriptModuleCode,
+                factoryName: charAsset.factoryName,
+                extractionMode: charAsset.extractionMode,
+              }
             : undefined,
           environmentModule: envAsset
-            ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
+            ? {
+                id: envAsset.id,
+                scriptModuleCode: envAsset.scriptModuleCode,
+                factoryName: envAsset.factoryName,
+                extractionMode: envAsset.extractionMode,
+              }
             : undefined,
           supportingCharacterModules: supModules,
           vehicleModules: vehModules,
           characterPlacement: spec.characterPlacement,
+          environmentPlacement: spec.environmentPlacement,
           animationClip: spec.animationClip,
         })
       );
@@ -276,6 +296,7 @@ export class ThreeSoftwareSceneRenderer {
       environment?: ImportedAsset;
       supportingCharacters?: any[];
       vehicles?: any[];
+      missing?: string[];
     }
   ): Promise<ThreeSoftwareSceneRenderer> {
     const spec = normalizeSceneSpec(rawSpec);
@@ -291,16 +312,35 @@ export class ThreeSoftwareSceneRenderer {
     ) {
       const charAsset = resolvedAssets?.character;
       const envAsset = resolvedAssets?.environment;
+      if (spec.characterAsset && !charAsset) {
+        renderer.dispose();
+        throw new Error(`Missing required characterAsset "${spec.characterAsset}" during scene instantiation.`);
+      }
+      if (spec.environmentAsset && !envAsset) {
+        renderer.dispose();
+        throw new Error(`Missing required environmentAsset "${spec.environmentAsset}" during scene instantiation.`);
+      }
       const composed = await composeSceneAssetsAsync(THREE, {
         characterModule: charAsset
-          ? { scriptModuleCode: charAsset.scriptModuleCode, factoryName: charAsset.factoryName }
+          ? {
+              id: charAsset.id,
+              scriptModuleCode: charAsset.scriptModuleCode,
+              factoryName: charAsset.factoryName,
+              extractionMode: charAsset.extractionMode,
+            }
           : undefined,
         environmentModule: envAsset
-          ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
+          ? {
+              id: envAsset.id,
+              scriptModuleCode: envAsset.scriptModuleCode,
+              factoryName: envAsset.factoryName,
+              extractionMode: envAsset.extractionMode,
+            }
           : undefined,
         supportingCharacterModules: supModules,
         vehicleModules: vehModules,
         characterPlacement: spec.characterPlacement,
+        environmentPlacement: spec.environmentPlacement,
         animationClip: spec.animationClip,
       });
       renderer.applyComposedAssets(composed);
@@ -322,6 +362,196 @@ export class ThreeSoftwareSceneRenderer {
         error: err?.message || String(err),
         normalizedSpec: normalizeSceneSpec(rawSpec),
       };
+    }
+  }
+
+  public static async verifySceneWithAssetsAsync(
+    rawSpec: any,
+    resolvedAssets?: {
+      character?: ImportedAsset;
+      environment?: ImportedAsset;
+      supportingCharacters?: any[];
+      vehicles?: any[];
+      missing?: string[];
+    }
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    normalizedSpec: SceneSpec;
+    environmentAttached: boolean;
+    charactersAttached: boolean;
+    warnings: string[];
+    environmentMeshes: number;
+    characterMeshes: number;
+    characterClips: number;
+  }> {
+    const baseCheck = ThreeSoftwareSceneRenderer.verifyScene(rawSpec);
+    const warnings: string[] = [];
+    if (!baseCheck.ok) {
+      return {
+        ok: false,
+        error: baseCheck.error,
+        normalizedSpec: baseCheck.normalizedSpec,
+        environmentAttached: false,
+        charactersAttached: false,
+        warnings,
+        environmentMeshes: 0,
+        characterMeshes: 0,
+        characterClips: 0,
+      };
+    }
+
+    const spec = baseCheck.normalizedSpec;
+    const missing = resolvedAssets?.missing || [];
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        error: missing.join('; '),
+        normalizedSpec: spec,
+        environmentAttached: false,
+        charactersAttached: false,
+        warnings,
+        environmentMeshes: 0,
+        characterMeshes: 0,
+        characterClips: 0,
+      };
+    }
+
+    const supModules = toSupportingModules(resolvedAssets?.supportingCharacters);
+    const vehModules = toVehicleModules(resolvedAssets?.vehicles);
+
+    const expectsEnv = Boolean(spec.environmentAsset || spec.environmentAssetId);
+    const expectsChar = Boolean(
+      spec.characterAsset ||
+        (spec.characterAssetIds && spec.characterAssetIds.length > 0) ||
+        (supModules && supModules.length > 0)
+    );
+
+    if (!expectsEnv && !expectsChar && !(vehModules && vehModules.length > 0)) {
+      return {
+        ok: true,
+        normalizedSpec: spec,
+        environmentAttached: false,
+        charactersAttached: false,
+        warnings,
+        environmentMeshes: 0,
+        characterMeshes: 0,
+        characterClips: 0,
+      };
+    }
+
+    if (expectsEnv && !resolvedAssets?.environment) {
+      return {
+        ok: false,
+        error: `Environment asset "${spec.environmentAsset}" could not be resolved.`,
+        normalizedSpec: spec,
+        environmentAttached: false,
+        charactersAttached: false,
+        warnings,
+        environmentMeshes: 0,
+        characterMeshes: 0,
+        characterClips: 0,
+      };
+    }
+    if (spec.characterAsset && !resolvedAssets?.character) {
+      return {
+        ok: false,
+        error: `Character asset "${spec.characterAsset}" could not be resolved.`,
+        normalizedSpec: spec,
+        environmentAttached: false,
+        charactersAttached: false,
+        warnings,
+        environmentMeshes: 0,
+        characterMeshes: 0,
+        characterClips: 0,
+      };
+    }
+
+    let composed: ComposedSceneResult | null = null;
+    try {
+      const charAsset = resolvedAssets?.character;
+      const envAsset = resolvedAssets?.environment;
+      composed = await composeSceneAssetsAsync(THREE, {
+        characterModule: charAsset
+          ? {
+              id: charAsset.id,
+              scriptModuleCode: charAsset.scriptModuleCode,
+              factoryName: charAsset.factoryName,
+              extractionMode: charAsset.extractionMode,
+            }
+          : undefined,
+        environmentModule: envAsset
+          ? {
+              id: envAsset.id,
+              scriptModuleCode: envAsset.scriptModuleCode,
+              factoryName: envAsset.factoryName,
+              extractionMode: envAsset.extractionMode,
+            }
+          : undefined,
+        supportingCharacterModules: supModules,
+        vehicleModules: vehModules,
+        characterPlacement: spec.characterPlacement,
+        environmentPlacement: spec.environmentPlacement,
+        animationClip: spec.animationClip,
+      });
+
+      const environmentAttached = Boolean(
+        !expectsEnv ||
+          (composed.environmentInstance &&
+            composed.environmentRoot &&
+            composed.environmentInstance.stats.meshCount > 0)
+      );
+      if (expectsEnv && !environmentAttached) {
+        throw new Error(`Environment asset "${spec.environmentAsset}" produced 0 meshes.`);
+      }
+
+      const expectedSupportingCount = supModules?.length || 0;
+      const primaryCharOk = Boolean(
+        !spec.characterAsset ||
+          (composed.characterInstance &&
+            composed.characterRoot &&
+            composed.characterInstance.stats.meshCount > 0)
+      );
+      const supportingOk = composed.supportingCharacterRoots.length === expectedSupportingCount;
+      const charactersAttached = Boolean(expectsChar && primaryCharOk && supportingOk);
+      if (expectsChar && !charactersAttached) {
+        throw new Error(`Character attachment failed for "${spec.characterAsset || spec.characterAssetIds?.join(', ')}".`);
+      }
+
+      if (spec.animationClip && composed.clips.length > 0) {
+        const q = spec.animationClip.toLowerCase();
+        const found = composed.clips.some((c) => c.name.toLowerCase() === q || c.name.toLowerCase().includes(q));
+        if (!found) {
+          warnings.push(
+            `Requested animationClip "${spec.animationClip}" was not found on attached character(s); using default clip.`
+          );
+        }
+      }
+
+      return {
+        ok: true,
+        normalizedSpec: spec,
+        environmentAttached: expectsEnv ? environmentAttached : false,
+        charactersAttached: expectsChar ? charactersAttached : false,
+        warnings,
+        environmentMeshes: composed.environmentInstance?.stats.meshCount || 0,
+        characterMeshes: composed.characterInstance?.stats.meshCount || 0,
+        characterClips: composed.clips.length,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || String(err),
+        normalizedSpec: spec,
+        environmentAttached: false,
+        charactersAttached: false,
+        warnings,
+        environmentMeshes: 0,
+        characterMeshes: 0,
+        characterClips: 0,
+      };
+    } finally {
+      composed?.dispose();
     }
   }
 
@@ -602,31 +832,42 @@ export class ThreeSoftwareSceneRenderer {
 
       const uvAttr = geo.getAttribute('uv');
       const indexAttr = geo.getIndex();
-      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-      if (mat && mat.visible === false) return;
-
-      const baseColor = mat?.color instanceof THREE.Color ? mat.color : new THREE.Color(0x94a3b8);
-      const emissive = mat?.emissive instanceof THREE.Color ? mat.emissive : new THREE.Color(0x000000);
-      const emissiveInt = Number(mat?.emissiveIntensity ?? 0);
-      const opacity = mat?.transparent ? Number(mat?.opacity ?? 1) : 1;
-      if (opacity < 0.08) return;
-
-      const mapImg = mat?.map?.image;
-      const texBuf: Uint8ClampedArray | undefined = mapImg?.__rgbaBuffer;
-      const texW: number = mapImg?.__rgbaW || 0;
-      const texH: number = mapImg?.__rgbaH || 0;
-      const hasTex = Boolean(texBuf && texW > 0 && texH > 0 && uvAttr);
-      const doubleSided = mat?.side === THREE.DoubleSide;
+      const totalIndices = indexAttr ? indexAttr.count : posAttr.count;
+      const matList: any[] = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const matGroups =
+        Array.isArray(obj.material) && geo.groups && geo.groups.length > 0
+          ? geo.groups
+          : [{ start: 0, count: totalIndices, materialIndex: 0 }];
 
       mvp.multiplyMatrices(viewProj, obj.matrixWorld);
       const mw = obj.matrixWorld.elements;
       const me = mvp.elements;
 
-      const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
-      for (let t = 0; t < triCount; t++) {
-        const ia = indexAttr ? indexAttr.getX(t * 3) : t * 3;
-        const ib = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
-        const ic = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+      for (const grp of matGroups) {
+        const mat = matList[grp.materialIndex ?? 0] || matList[0];
+        if (mat && mat.visible === false) continue;
+
+        const baseColor = mat?.color instanceof THREE.Color ? mat.color : new THREE.Color(0x94a3b8);
+        const emissive = mat?.emissive instanceof THREE.Color ? mat.emissive : new THREE.Color(0x000000);
+        const emissiveInt = Number(mat?.emissiveIntensity ?? 0);
+        const opacity = mat?.transparent ? Number(mat?.opacity ?? 1) : 1;
+        if (opacity < 0.08) continue;
+
+        const mapImg = mat?.map?.image;
+        const texBuf: Uint8ClampedArray | undefined = mapImg?.__rgbaBuffer;
+        const texW: number = mapImg?.__rgbaW || 0;
+        const texH: number = mapImg?.__rgbaH || 0;
+        const hasTex = Boolean(texBuf && texW > 0 && texH > 0 && uvAttr);
+        const doubleSided = mat?.side === THREE.DoubleSide;
+
+        const startTri = Math.floor((grp.start || 0) / 3);
+        const maxTri = Math.floor(totalIndices / 3);
+        const endTri = Math.min(maxTri, Math.floor(((grp.start || 0) + (grp.count || 0)) / 3));
+
+        for (let t = startTri; t < endTri; t++) {
+          const ia = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+          const ib = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+          const ic = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
 
         const ax = posAttr.getX(ia), ay = posAttr.getY(ia), az = posAttr.getZ(ia);
         const bx = posAttr.getX(ib), by = posAttr.getY(ib), bz = posAttr.getZ(ib);
@@ -813,9 +1054,14 @@ export class ThreeSoftwareSceneRenderer {
           }
         }
       }
+      }
     });
 
     return rgba;
+  }
+
+  public getSceneGraph(): THREE.Scene {
+    return this.scene;
   }
 
   public dispose() {
@@ -830,5 +1076,8 @@ export class ThreeSoftwareSceneRenderer {
         mats.forEach((m: any) => m?.dispose?.());
       }
     });
+    this.scene.clear();
+    this.objectsMap.clear();
+    this.lightsMap.clear();
   }
 }

@@ -7,7 +7,7 @@ import * as RealTHREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { CharacterPlacement, ImportedAssetAnimation } from '../types/scene.ts';
+import type { AssetTransformPlacement, CharacterPlacement, ImportedAssetAnimation } from '../types/scene.ts';
 
 // IEEE-754 half-precision float polyfill for Node <24 / older runtimes used by packed binary glTF HTML files
 if (typeof DataView !== 'undefined' && typeof (DataView.prototype as any).getFloat16 !== 'function') {
@@ -60,6 +60,8 @@ export interface SupportingCharacterModuleInput {
   id: string;
   scriptModuleCode: string;
   factoryName?: string;
+  extractionMode?: 'exported_factory' | 'html_script_adapter';
+  requireFactory?: boolean;
   placement?: CharacterPlacement;
   animationClip?: string;
   isNpc?: boolean;
@@ -73,6 +75,8 @@ export interface VehicleModuleInput {
   id: string;
   scriptModuleCode: string;
   factoryName?: string;
+  extractionMode?: 'exported_factory' | 'html_script_adapter';
+  requireFactory?: boolean;
   position?: [number, number, number];
   rotationY?: number;
   scale?: number;
@@ -468,10 +472,15 @@ function prepareImportedAssetExecution(
   scriptModuleCode: string,
   options: {
     factoryName?: string;
+    extractionMode?: 'exported_factory' | 'html_script_adapter';
+    requireFactory?: boolean;
     hostRenderer?: RealTHREE.WebGLRenderer;
     assetOptions?: Record<string, any>;
   } = {}
 ): InternalRuntimeHarness {
+  if (typeof scriptModuleCode !== 'string' || !scriptModuleCode.trim()) {
+    throw new Error('Imported asset scriptModuleCode is empty; cannot execute Three.js module.');
+  }
   const virtualClockState = { delta: 0.016, elapsed: 0 };
   const trackedMixers: RealTHREE.AnimationMixer[] = [];
   const trackedClips: RealTHREE.AnimationClip[] = [];
@@ -911,10 +920,16 @@ function prepareImportedAssetExecution(
     indexedDB: undefined,
     __assetOptions: options.assetOptions || {},
     __requestedFactory: options.factoryName || '',
+    __requireFactory: Boolean(options.requireFactory || options.extractionMode === 'exported_factory'),
   };
 
   const keys = Object.keys(moduleContext);
   const values = Object.values(moduleContext);
+
+  const safeRequestedFactory =
+    options.factoryName && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(options.factoryName)
+      ? options.factoryName
+      : '';
 
   const runnerCode = `
     "use strict";
@@ -923,6 +938,13 @@ function prepareImportedAssetExecution(
     if (typeof createJohnCharacter === 'function') __exported.createJohnCharacter = createJohnCharacter;
     if (typeof createHouseEnvironment === 'function') __exported.createHouseEnvironment = createHouseEnvironment;
     if (typeof createAsset === 'function') __exported.createAsset = createAsset;
+    ${safeRequestedFactory ? `if (typeof ${safeRequestedFactory} === 'function') __exported[${JSON.stringify(safeRequestedFactory)}] = ${safeRequestedFactory};` : ''}
+    if (__requireFactory) {
+      if (!__requestedFactory || typeof __exported[__requestedFactory] !== 'function') {
+        throw new Error('Missing expected exported factory "' + (__requestedFactory || 'unknown') + '" in imported Three.js module.');
+      }
+      return __exported[__requestedFactory](THREE, __assetOptions);
+    }
     if (__requestedFactory && typeof __exported[__requestedFactory] === 'function') {
       return __exported[__requestedFactory](THREE, __assetOptions);
     }
@@ -1225,6 +1247,8 @@ export function executeImportedAssetModule(
   scriptModuleCode: string,
   options: {
     factoryName?: string;
+    extractionMode?: 'exported_factory' | 'html_script_adapter';
+    requireFactory?: boolean;
     hostRenderer?: RealTHREE.WebGLRenderer;
     assetOptions?: Record<string, any>;
   } = {}
@@ -1241,6 +1265,8 @@ export async function executeImportedAssetModuleAsync(
   scriptModuleCode: string,
   options: {
     factoryName?: string;
+    extractionMode?: 'exported_factory' | 'html_script_adapter';
+    requireFactory?: boolean;
     hostRenderer?: RealTHREE.WebGLRenderer;
     assetOptions?: Record<string, any>;
     timeoutMs?: number;
@@ -1326,7 +1352,13 @@ function positionCharacterInEnvironment(
   const scale = typeof placement.scale === 'number' && placement.scale > 0 ? placement.scale : 1;
   characterRoot.scale.setScalar(scale);
 
-  if (typeof placement.rotationY === 'number') {
+  if (Array.isArray(placement.rotation) && placement.rotation.length >= 3) {
+    characterRoot.rotation.set(
+      Number(placement.rotation[0]) || 0,
+      Number(placement.rotation[1]) || 0,
+      Number(placement.rotation[2]) || 0
+    );
+  } else if (typeof placement.rotationY === 'number') {
     characterRoot.rotation.y = placement.rotationY;
   }
 
@@ -1352,16 +1384,17 @@ function positionCharacterInEnvironment(
   const defaultSpawn = roomSpawn || environmentInstance?.placementHints.suggestedSpawnPosition || [0, 0, 0];
   const targetFloorY = environmentInstance?.placementHints.suggestedFloorY ?? 0;
 
-  const targetPos = placement.position || defaultSpawn;
-  characterRoot.position.x = targetPos[0];
-  characterRoot.position.z = targetPos[2];
+  const targetPos = Array.isArray(placement.position) && placement.position.length >= 3 ? placement.position : defaultSpawn;
+  characterRoot.position.x = Number(targetPos[0]) || 0;
+  characterRoot.position.z = Number(targetPos[2]) || 0;
 
-  if (placement.alignToFloor !== false) {
-    const floorY = placement.position ? placement.position[1] : targetFloorY;
+  if (placement.alignToFloor !== false && Number.isFinite(charBox.min.y)) {
+    const floorY = Array.isArray(placement.position) && placement.position.length >= 3 ? Number(placement.position[1]) || 0 : targetFloorY;
     characterRoot.position.y = floorY - charBox.min.y;
   } else {
-    characterRoot.position.y = targetPos[1];
+    characterRoot.position.y = Number(targetPos[1]) || 0;
   }
+  characterRoot.updateMatrixWorld(true);
 
   if (animationClip && characterInstance.mixers.length > 0 && characterInstance.clips.length > 0) {
     const matched =
@@ -1375,12 +1408,67 @@ function positionCharacterInEnvironment(
   }
 }
 
+function applyEnvironmentPlacementTransform(
+  THREE: typeof RealTHREE,
+  environmentInstance: ExecutedAssetInstance,
+  environmentRoot: RealTHREE.Group,
+  placement?: AssetTransformPlacement
+) {
+  if (!placement) return;
+  if (typeof placement.scale === 'number' && placement.scale > 0) {
+    environmentRoot.scale.multiplyScalar(placement.scale);
+  }
+  if (Array.isArray(placement.rotation) && placement.rotation.length >= 3) {
+    environmentRoot.rotation.set(
+      Number(placement.rotation[0]) || 0,
+      Number(placement.rotation[1]) || 0,
+      Number(placement.rotation[2]) || 0
+    );
+  } else if (typeof placement.rotationY === 'number') {
+    environmentRoot.rotation.y += placement.rotationY;
+  }
+  if (Array.isArray(placement.position) && placement.position.length >= 3) {
+    environmentRoot.position.set(
+      Number(placement.position[0]) || 0,
+      Number(placement.position[1]) || 0,
+      Number(placement.position[2]) || 0
+    );
+    environmentInstance.placementHints.suggestedFloorY = Number(
+      (environmentInstance.placementHints.suggestedFloorY + (Number(placement.position[1]) || 0)).toFixed(3)
+    );
+    const sp = environmentInstance.placementHints.suggestedSpawnPosition;
+    environmentInstance.placementHints.suggestedSpawnPosition = [
+      Number((sp[0] + (Number(placement.position[0]) || 0)).toFixed(3)),
+      Number((sp[1] + (Number(placement.position[1]) || 0)).toFixed(3)),
+      Number((sp[2] + (Number(placement.position[2]) || 0)).toFixed(3)),
+    ];
+  }
+  environmentRoot.updateMatrixWorld(true);
+  const envBox = new THREE.Box3().setFromObject(environmentRoot);
+  if (Number.isFinite(envBox.min.y)) {
+    environmentInstance.placementHints.boundsMinY = Number(envBox.min.y.toFixed(3));
+  }
+}
+
 export interface ComposeSceneAssetsParams {
-  characterModule?: { scriptModuleCode: string; factoryName?: string };
-  environmentModule?: { scriptModuleCode: string; factoryName?: string };
+  characterModule?: {
+    id?: string;
+    scriptModuleCode: string;
+    factoryName?: string;
+    extractionMode?: 'exported_factory' | 'html_script_adapter';
+    requireFactory?: boolean;
+  };
+  environmentModule?: {
+    id?: string;
+    scriptModuleCode: string;
+    factoryName?: string;
+    extractionMode?: 'exported_factory' | 'html_script_adapter';
+    requireFactory?: boolean;
+  };
   supportingCharacterModules?: SupportingCharacterModuleInput[];
   vehicleModules?: VehicleModuleInput[];
   characterPlacement?: CharacterPlacement;
+  environmentPlacement?: AssetTransformPlacement;
   animationClip?: string;
   hostRenderer?: RealTHREE.WebGLRenderer;
 }
@@ -1411,10 +1499,18 @@ export function composeSceneAssets(
   if (params.environmentModule) {
     environmentInstance = executeImportedAssetModule(THREE, params.environmentModule.scriptModuleCode, {
       factoryName: params.environmentModule.factoryName,
+      extractionMode: params.environmentModule.extractionMode,
+      requireFactory: params.environmentModule.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     environmentRoot = environmentInstance.root;
     environmentRoot.name = 'imported_environment_root';
+    environmentRoot.userData = {
+      ...environmentRoot.userData,
+      importedAssetId: params.environmentModule.id,
+      assetRole: 'environment',
+    };
+    applyEnvironmentPlacementTransform(THREE, environmentInstance, environmentRoot, params.environmentPlacement);
     rootGroup.add(environmentRoot);
     mixers.push(...environmentInstance.mixers);
     clips.push(...environmentInstance.clips);
@@ -1428,10 +1524,17 @@ export function composeSceneAssets(
   if (params.characterModule) {
     characterInstance = executeImportedAssetModule(THREE, params.characterModule.scriptModuleCode, {
       factoryName: params.characterModule.factoryName,
+      extractionMode: params.characterModule.extractionMode,
+      requireFactory: params.characterModule.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     characterRoot = characterInstance.root;
     characterRoot.name = 'imported_character_root';
+    characterRoot.userData = {
+      ...characterRoot.userData,
+      importedAssetId: params.characterModule.id,
+      assetRole: 'character',
+    };
     if (environmentInstance) stripStandaloneCharacterBackdrop(characterRoot);
     positionCharacterInEnvironment(
       THREE,
@@ -1451,6 +1554,8 @@ export function composeSceneAssets(
     const sup = params.supportingCharacterModules![i];
     const inst = executeImportedAssetModule(THREE, sup.scriptModuleCode, {
       factoryName: sup.factoryName,
+      extractionMode: sup.extractionMode,
+      requireFactory: sup.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     if (environmentInstance) stripStandaloneCharacterBackdrop(inst.root);
@@ -1480,25 +1585,41 @@ export function composeSceneAssets(
       sup.animationClip
     );
     inst.root.name = sup.isNpc ? `npc_clone_${i + 1}` : `supporting_character_${i + 1}`;
+    inst.root.userData = {
+      ...inst.root.userData,
+      importedAssetId: sup.id,
+      assetRole: 'character',
+    };
     rootGroup.add(inst.root);
     supportingCharacterRoots.push(inst.root);
     extraInstances.push(inst);
     mixers.push(...inst.mixers);
+    clips.push(...inst.clips);
+    lights.push(...inst.lights);
   }
 
   for (let i = 0; i < (params.vehicleModules || []).length; i++) {
     const veh = params.vehicleModules![i];
     const inst = executeImportedAssetModule(THREE, veh.scriptModuleCode, {
       factoryName: veh.factoryName,
+      extractionMode: veh.extractionMode,
+      requireFactory: veh.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     if (veh.position) inst.root.position.set(...veh.position);
     if (typeof veh.rotationY === 'number') inst.root.rotation.y = veh.rotationY;
     if (typeof veh.scale === 'number') inst.root.scale.setScalar(veh.scale);
+    inst.root.userData = {
+      ...inst.root.userData,
+      importedAssetId: veh.id,
+      assetRole: 'vehicle',
+    };
     rootGroup.add(inst.root);
     vehicleRoots.push(inst.root);
     extraInstances.push(inst);
     mixers.push(...inst.mixers);
+    clips.push(...inst.clips);
+    lights.push(...inst.lights);
   }
 
   const update = (delta: number, elapsed: number) => {
@@ -1517,6 +1638,7 @@ export function composeSceneAssets(
     environmentInstance?.dispose();
     characterInstance?.dispose();
     for (const ex of extraInstances) ex.dispose();
+    rootGroup.clear();
   };
 
   return {
@@ -1564,10 +1686,18 @@ export async function composeSceneAssetsAsync(
   if (params.environmentModule) {
     environmentInstance = await executeImportedAssetModuleAsync(THREE, params.environmentModule.scriptModuleCode, {
       factoryName: params.environmentModule.factoryName,
+      extractionMode: params.environmentModule.extractionMode,
+      requireFactory: params.environmentModule.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     environmentRoot = environmentInstance.root;
     environmentRoot.name = 'imported_environment_root';
+    environmentRoot.userData = {
+      ...environmentRoot.userData,
+      importedAssetId: params.environmentModule.id,
+      assetRole: 'environment',
+    };
+    applyEnvironmentPlacementTransform(THREE, environmentInstance, environmentRoot, params.environmentPlacement);
     rootGroup.add(environmentRoot);
     mixers.push(...environmentInstance.mixers);
     clips.push(...environmentInstance.clips);
@@ -1581,10 +1711,17 @@ export async function composeSceneAssetsAsync(
   if (params.characterModule) {
     characterInstance = await executeImportedAssetModuleAsync(THREE, params.characterModule.scriptModuleCode, {
       factoryName: params.characterModule.factoryName,
+      extractionMode: params.characterModule.extractionMode,
+      requireFactory: params.characterModule.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     characterRoot = characterInstance.root;
     characterRoot.name = 'imported_character_root';
+    characterRoot.userData = {
+      ...characterRoot.userData,
+      importedAssetId: params.characterModule.id,
+      assetRole: 'character',
+    };
     if (environmentInstance) stripStandaloneCharacterBackdrop(characterRoot);
     positionCharacterInEnvironment(
       THREE,
@@ -1604,6 +1741,8 @@ export async function composeSceneAssetsAsync(
     const sup = params.supportingCharacterModules![i];
     const inst = await executeImportedAssetModuleAsync(THREE, sup.scriptModuleCode, {
       factoryName: sup.factoryName,
+      extractionMode: sup.extractionMode,
+      requireFactory: sup.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     if (environmentInstance) stripStandaloneCharacterBackdrop(inst.root);
@@ -1633,25 +1772,41 @@ export async function composeSceneAssetsAsync(
       sup.animationClip
     );
     inst.root.name = sup.isNpc ? `npc_clone_${i + 1}` : `supporting_character_${i + 1}`;
+    inst.root.userData = {
+      ...inst.root.userData,
+      importedAssetId: sup.id,
+      assetRole: 'character',
+    };
     rootGroup.add(inst.root);
     supportingCharacterRoots.push(inst.root);
     extraInstances.push(inst);
     mixers.push(...inst.mixers);
+    clips.push(...inst.clips);
+    lights.push(...inst.lights);
   }
 
   for (let i = 0; i < (params.vehicleModules || []).length; i++) {
     const veh = params.vehicleModules![i];
     const inst = await executeImportedAssetModuleAsync(THREE, veh.scriptModuleCode, {
       factoryName: veh.factoryName,
+      extractionMode: veh.extractionMode,
+      requireFactory: veh.requireFactory,
       hostRenderer: params.hostRenderer,
     });
     if (veh.position) inst.root.position.set(...veh.position);
     if (typeof veh.rotationY === 'number') inst.root.rotation.y = veh.rotationY;
     if (typeof veh.scale === 'number') inst.root.scale.setScalar(veh.scale);
+    inst.root.userData = {
+      ...inst.root.userData,
+      importedAssetId: veh.id,
+      assetRole: 'vehicle',
+    };
     rootGroup.add(inst.root);
     vehicleRoots.push(inst.root);
     extraInstances.push(inst);
     mixers.push(...inst.mixers);
+    clips.push(...inst.clips);
+    lights.push(...inst.lights);
   }
 
   const update = (delta: number, elapsed: number) => {
@@ -1670,6 +1825,7 @@ export async function composeSceneAssetsAsync(
     environmentInstance?.dispose();
     characterInstance?.dispose();
     for (const ex of extraInstances) ex.dispose();
+    rootGroup.clear();
   };
 
   return {

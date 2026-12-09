@@ -812,12 +812,13 @@ async function runTests() {
 
     // 22. Custom category creation & grouped list_scene_assets check
     await runStep(22, 'Custom category creation & grouped list_scene_assets metadata', async () => {
+      const customCatName = `sci-fi-pod-${Date.now().toString(36)}`;
       const customRes = await mcpClient.callTool({
         name: 'import_html_asset',
         arguments: {
           id: customCatAssetId,
           name: 'Hover Pod',
-          role: 'sci-fi-pod',
+          role: customCatName,
           sourceFilename: 'pod.html',
           html: environmentHtmlFixture,
         },
@@ -825,16 +826,16 @@ async function runTests() {
       assertChatGptPydanticCompliance('import_html_asset:custom_category', customRes);
       assert.strictEqual(customRes.isError, false);
       const sc = customRes.structuredContent as any;
-      assert.strictEqual(sc.role, 'sci-fi-pod');
+      assert.strictEqual(sc.role, customCatName);
       assert.strictEqual(sc.categoryCreated, true);
-      assert.ok(Array.isArray(sc.categories) && sc.categories.includes('sci-fi-pod'));
+      assert.ok(Array.isArray(sc.categories) && sc.categories.includes(customCatName));
 
       const listRes = await mcpClient.callTool({ name: 'list_scene_assets', arguments: {} });
       const listSc = listRes.structuredContent as any;
-      assert.ok(listSc.categories.includes('sci-fi-pod'));
+      assert.ok(listSc.categories.includes(customCatName));
       assert.ok(listSc.characters.some((c: any) => c.id === realJohnId));
       assert.ok(listSc.environments.some((e: any) => e.id === realHouseId));
-      return `Created category "sci-fi-pod" and verified grouped characters & environments`;
+      return `Created category "${customCatName}" and verified grouped characters & environments`;
     });
 
     // 23. Multi-character selection + automatic outfit-varied NPCs + automatic matching cars
