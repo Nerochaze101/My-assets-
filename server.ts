@@ -1143,6 +1143,17 @@ export function createThreeScene(container) {
     if (importedModules.environment) {
       const envRunner = runImportedAssetInScene(THREE, renderer, importedModules.environment);
       if (envRunner) {
+        const envPlacement = sceneData.environmentPlacement || (sceneData.assetPlacement && sceneData.assetPlacement.environment) || {};
+        if (typeof envPlacement.scale === 'number' && envPlacement.scale > 0) envRunner.root.scale.multiplyScalar(envPlacement.scale);
+        if (Array.isArray(envPlacement.rotation) && envPlacement.rotation.length >= 3) {
+          envRunner.root.rotation.set(Number(envPlacement.rotation[0]) || 0, Number(envPlacement.rotation[1]) || 0, Number(envPlacement.rotation[2]) || 0);
+        } else if (typeof envPlacement.rotationY === 'number') {
+          envRunner.root.rotation.y += envPlacement.rotationY;
+        }
+        if (Array.isArray(envPlacement.position) && envPlacement.position.length >= 3) {
+          envRunner.root.position.set(Number(envPlacement.position[0]) || 0, Number(envPlacement.position[1]) || 0, Number(envPlacement.position[2]) || 0);
+        }
+        envRunner.root.updateMatrixWorld(true);
         scene.add(envRunner.root);
         if (envRunner.primaryScene?.background) scene.background = envRunner.primaryScene.background;
         if (envRunner.primaryScene?.fog) scene.fog = envRunner.primaryScene.fog;
@@ -1154,11 +1165,21 @@ export function createThreeScene(container) {
     if (importedModules.character) {
       const charRunner = runImportedAssetInScene(THREE, renderer, importedModules.character);
       if (charRunner) {
-        const box = new THREE.Box3().setFromObject(charRunner.root);
         const placement = sceneData.characterPlacement || {};
-        if (placement.position) charRunner.root.position.set(...placement.position);
+        if (typeof placement.scale === 'number' && placement.scale > 0) charRunner.root.scale.multiplyScalar(placement.scale);
+        if (Array.isArray(placement.rotation) && placement.rotation.length >= 3) {
+          charRunner.root.rotation.set(Number(placement.rotation[0]) || 0, Number(placement.rotation[1]) || 0, Number(placement.rotation[2]) || 0);
+        } else if (typeof placement.rotationY === 'number') {
+          charRunner.root.rotation.y += placement.rotationY;
+        }
+        if (Array.isArray(placement.position) && placement.position.length >= 3) {
+          charRunner.root.position.set(Number(placement.position[0]) || 0, Number(placement.position[1]) || 0, Number(placement.position[2]) || 0);
+        }
+        charRunner.root.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(charRunner.root);
         if (placement.alignToFloor !== false && Number.isFinite(box.min.y)) {
-          charRunner.root.position.y = (placement.position ? placement.position[1] : envFloorY) - box.min.y;
+          const targetY = Array.isArray(placement.position) && placement.position.length >= 2 ? Number(placement.position[1]) || 0 : envFloorY;
+          charRunner.root.position.y += targetY - box.min.y;
         }
         scene.add(charRunner.root);
         importedRunners.push(charRunner);
@@ -1218,20 +1239,6 @@ async function startServer() {
     sceneStore.ensureInitialized(),
   ]).catch((err) => console.warn('Store initialization warning:', err));
 
-  if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
-  }
-
   app.get('/api/scenes/:id/live-state', (req: Request, res: Response) => {
     const state = liveInspectionStore.getState(req.params.id);
     res.json(state);
@@ -1262,6 +1269,20 @@ async function startServer() {
     });
     res.json(state);
   });
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(distPath));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 ChatGPT Three.js Preview MCP Server listening on http://0.0.0.0:${PORT}`);
