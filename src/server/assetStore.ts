@@ -3,79 +3,130 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'fs';
-import path from 'path';
 import type { ImportedAsset } from '../types/scene.ts';
 import { extractAndVerifyHtmlAsset, type ExtractHtmlAssetInput } from './htmlAssetExtractor.ts';
+import { postgresAssetStore, initDatabase } from './postgresAssetStore.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
-const ASSETS_FILE = path.join(DATA_DIR, 'assets.json');
-
-class AssetStore {
-  private assets: Map<string, ImportedAsset> = new Map();
+class HybridAssetStore {
+  private memoryCache: Map<string, ImportedAsset> = new Map();
+  private initialized = false;
 
   constructor() {
-    this.loadFromDisk();
+    this.initSync();
   }
 
-  private loadFromDisk() {
+  private async initSync() {
     try {
-      if (fs.existsSync(ASSETS_FILE)) {
-        const raw = fs.readFileSync(ASSETS_FILE, 'utf-8');
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          for (const item of parsed) {
-            if (item && item.id && item.scriptModuleCode) {
-              this.assets.set(item.id, item);
-            }
-          }
-        }
+      await initDatabase();
+      const dbAssets = await postgresAssetStore.getAllAssets(true);
+      for (const asset of dbAssets) {
+        this.memoryCache.set(asset.id, asset);
+      }
+      this.initialized = true;
+      console.log(`✅ HybridAssetStore initialized with ${dbAssets.length} assets from Supabase PostgreSQL.`);
+    } catch (err) {
+      console.warn('⚠️ HybridAssetStore initialization warning:', err);
+    }
+  }
+
+  public async getAllAssetsAsync(includeCode = false): Promise<ImportedAsset[]> {
+    if (!this.initialized) {
+      await this.initSync();
+    }
+    try {
+      const dbAssets = await postgresAssetStore.getAllAssets(includeCode);
+      for (const asset of dbAssets) {
+        this.memoryCache.set(asset.id, asset);
       }
     } catch (err) {
-      console.warn('AssetStore: Could not load persisted assets from disk:', err);
+      console.warn('getAllAssetsAsync fallback to memory:', err);
     }
-  }
-
-  private saveToDisk() {
-    try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-      const all = Array.from(this.assets.values());
-      fs.writeFileSync(ASSETS_FILE, JSON.stringify(all, null, 2), 'utf-8');
-    } catch {
-      // Non-fatal in read-only environments
-    }
-  }
-
-  public getAllAssets(includeCode = false): ImportedAsset[] {
-    return Array.from(this.assets.values()).map((asset) =>
+    return Array.from(this.memoryCache.values()).map((asset) =>
       includeCode ? asset : { ...asset, scriptModuleCode: '' }
     );
   }
 
-  public getAsset(id: string): ImportedAsset | undefined {
-    return this.assets.get(id);
+  public getAllAssets(includeCode = false): ImportedAsset[] {
+    return Array.from(this.memoryCache.values()).map((asset) =>
+      includeCode ? asset : { ...asset, scriptModuleCode: '' }
+    );
   }
 
-  public importHtmlAsset(input: ExtractHtmlAssetInput): ImportedAsset {
+  public async getAssetAsync(id: string): Promise<ImportedAsset | undefined> {
+    if (this.memoryCache.has(id)) {
+      return this.memoryCache.get(id);
+    }
+    try {
+      const dbAsset = await postgresAssetStore.getAsset(id);
+      if (dbAsset) {
+        this.memoryCache.set(id, dbAsset);
+        return dbAsset;
+      }
+    } catch (err) {
+      console.warn(`getAssetAsync error for ${id}:`, err);
+    }
+    return undefined;
+  }
+
+  public getAsset(id: string): ImportedAsset | undefined {
+    return this.memoryCache.get(id);
+  }
+
+  public async importHtmlAssetAsync(input: ExtractHtmlAssetInput): Promise<ImportedAsset> {
     const extracted = extractAndVerifyHtmlAsset(input);
-    const existing = this.assets.get(extracted.id);
+    const existing = this.memoryCache.get(extracted.id);
     const saved: ImportedAsset = {
       ...extracted,
       createdAt: existing?.createdAt || extracted.createdAt,
       updatedAt: new Date().toISOString(),
     };
-    this.assets.set(saved.id, saved);
-    this.saveToDisk();
+
+    this.memoryCache.set(saved.id, saved);
+
+    try {
+      await postgresAssetStore.importHtmlAsset(input);
+    } catch (err) {
+      console.error('Failed to persist imported asset to Supabase PostgreSQL:', err);
+    }
+
     return saved;
   }
 
+  // Synchronous wrapper for existing code paths
+  public importHtmlAsset(input: ExtractHtmlAssetInput): ImportedAsset {
+    const extracted = extractAndVerifyHtmlAsset(input);
+    const existing = this.memoryCache.get(extracted.id);
+    const saved: ImportedAsset = {
+      ...extracted,
+      createdAt: existing?.createdAt || extracted.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.memoryCache.set(saved.id, saved);
+
+    // Fire and forget async persistence to PostgreSQL
+    postgresAssetStore.importHtmlAsset(input).catch((err) => {
+      console.error('Background PostgreSQL asset save error:', err);
+    });
+
+    return saved;
+  }
+
+  public async deleteAssetAsync(id: string): Promise<boolean> {
+    this.memoryCache.delete(id);
+    try {
+      return await postgresAssetStore.deleteAsset(id);
+    } catch (err) {
+      console.warn('deleteAssetAsync error:', err);
+      return false;
+    }
+  }
+
   public deleteAsset(id: string): boolean {
-    const ok = this.assets.delete(id);
-    if (ok) this.saveToDisk();
+    const ok = this.memoryCache.delete(id);
+    postgresAssetStore.deleteAsset(id).catch(() => {});
     return ok;
   }
 }
 
-export const assetStore = new AssetStore();
+export const assetStore = new HybridAssetStore();

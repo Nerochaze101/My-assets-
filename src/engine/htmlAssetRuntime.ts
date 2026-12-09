@@ -367,6 +367,7 @@ export function executeImportedAssetModule(
     public toneMappingExposure = 1.0;
     public capabilities: any;
     public info = { render: { calls: 0, triangles: 0, frame: 0 }, memory: { geometries: 0, textures: 0 } };
+    private _pixelRatio = 1;
 
     constructor(_params?: any) {
       this.domElement = createNoopDomElement('canvas');
@@ -376,7 +377,10 @@ export function executeImportedAssetModule(
       };
     }
     setSize() {}
-    setPixelRatio() {}
+    setPixelRatio(ratio: number) { this._pixelRatio = ratio || 1; }
+    get devicePixelRatio() { return this._pixelRatio; }
+    set devicePixelRatio(v: number) { this._pixelRatio = v || 1; }
+    getPixelRatio() { return this._pixelRatio; }
     setClearColor() {}
     setClearAlpha() {}
     setViewport() {}
