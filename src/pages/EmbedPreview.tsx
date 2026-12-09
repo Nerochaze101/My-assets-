@@ -4,94 +4,116 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import type { SceneSpec } from '../types/scene';
-import type { ImportedAssetsBundle } from '../engine/SceneEngine';
-import { DEFAULT_SCENES } from '../server/defaultScenes';
-import { McpPreviewWidget } from '../components/McpPreviewWidget';
+import { Loader2, AlertTriangle } from 'lucide-react';
+import type { PreviewSession, SavedSceneSnapshot } from '../types/preview';
+import { SandboxPreviewWidget } from '../components/SandboxPreviewWidget';
 
 export const EmbedPreview: React.FC = () => {
-  const [scene, setScene] = useState<SceneSpec | null>(null);
-  const [importedAssets, setImportedAssets] = useState<ImportedAssetsBundle | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
+  const [previewSession, setPreviewSession] = useState<PreviewSession | null>(null);
+  const [savedScene, setSavedScene] = useState<SavedSceneSnapshot | null>(null);
+  const [videoFormats, setVideoFormats] = useState<('mp4' | 'webm')[]>(['mp4', 'webm']);
+  const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Extract sceneId from path /preview/:id or query ?sceneId=...
+    const params = new URLSearchParams(window.location.search);
+    const previewId = params.get('previewId');
+    const savedSceneId = params.get('savedSceneId');
+
+    // Legacy /preview/:id support
     const pathParts = window.location.pathname.split('/');
     const previewIdx = pathParts.indexOf('preview');
-    let sceneId = previewIdx !== -1 && pathParts[previewIdx + 1] ? pathParts[previewIdx + 1] : null;
+    const pathId = previewIdx !== -1 && pathParts[previewIdx + 1] ? pathParts[previewIdx + 1] : null;
 
-    if (!sceneId) {
-      const urlParams = new URLSearchParams(window.location.search);
-      sceneId = urlParams.get('sceneId') || urlParams.get('id');
-    }
-
-    const explicitId = Boolean(sceneId);
-    if (!sceneId) {
-      sceneId = 'bedroom-wakeup';
-    }
-
-    fetch(`/api/scenes/${encodeURIComponent(sceneId)}`)
-      .then(async (res) => {
-        if (!res.ok) {
+    if (previewId) {
+      fetch(`/api/previews/${encodeURIComponent(previewId)}`)
+        .then(async (res) => {
           const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || `Scene not found: ${sceneId}`);
-        }
-        return res.json();
-      })
-      .then((data) => {
-        if (Array.isArray(data.missingAssets) && data.missingAssets.length > 0) {
-          throw new Error(`Missing imported scene assets: ${data.missingAssets.join('; ')}`);
-        }
-        if (data.scene) {
-          setScene(data.scene);
-          if (data.importedAssets) {
-            setImportedAssets(data.importedAssets);
+          if (!res.ok || !body.preview) {
+            throw new Error(body.error || `Preview session "${previewId}" not found.`);
           }
-        } else {
-          throw new Error('Scene not found');
-        }
-      })
-      .catch((err) => {
-        const defaultMatched = !explicitId ? DEFAULT_SCENES[0] : DEFAULT_SCENES.find((s) => s.id === sceneId);
-        if (defaultMatched) {
-          setScene(defaultMatched);
-        } else {
-          setError(err?.message || `Failed to load scene "${sceneId}"`);
-        }
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+          setPreviewSession(body.preview);
+          if (Array.isArray(body.capabilities?.videoFormats)) {
+            setVideoFormats(body.capabilities.videoFormats);
+          }
+        })
+        .catch((err: any) => setError(err?.message || 'Failed loading preview session.'))
+        .finally(() => setLoading(false));
+      return;
+    }
+
+    if (savedSceneId) {
+      fetch(`/api/saved-scenes/${encodeURIComponent(savedSceneId)}`)
+        .then(async (res) => {
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || !body.savedScene) {
+            throw new Error(body.error || `Saved scene "${savedSceneId}" not found.`);
+          }
+          setSavedScene(body.savedScene);
+          if (Array.isArray(body.capabilities?.videoFormats)) {
+            setVideoFormats(body.capabilities.videoFormats);
+          }
+        })
+        .catch((err: any) => setError(err?.message || 'Failed loading saved scene.'))
+        .finally(() => setLoading(false));
+      return;
+    }
+
+    if (pathId) {
+      fetch(`/api/previews/${encodeURIComponent(pathId)}`)
+        .then(async (res) => {
+          if (res.ok) {
+            const body = await res.json();
+            if (body.preview) {
+              setPreviewSession(body.preview);
+              return;
+            }
+          }
+          const savedRes = await fetch(`/api/saved-scenes/${encodeURIComponent(pathId)}`);
+          if (savedRes.ok) {
+            const savedBody = await savedRes.json();
+            if (savedBody.savedScene) {
+              setSavedScene(savedBody.savedScene);
+              return;
+            }
+          }
+          throw new Error(`Preview or saved scene "${pathId}" not found.`);
+        })
+        .catch((err: any) => setError(err?.message || 'Scene not found.'))
+        .finally(() => setLoading(false));
+      return;
+    }
+
+    setLoading(false);
   }, []);
 
   if (loading) {
     return (
-      <div className="w-screen h-screen bg-slate-950 flex flex-col items-center justify-center text-slate-400 gap-3">
-        <span className="w-8 h-8 rounded-full border-2 border-slate-800 border-t-cyan-500 animate-spin" />
-        <span className="text-xs font-mono">Initializing Three.js MCP App...</span>
+      <div className="w-screen h-screen bg-[#090b10] flex flex-col items-center justify-center text-slate-400 gap-3">
+        <Loader2 className="w-7 h-7 text-cyan-400 animate-spin" />
+        <span className="text-xs font-mono">Loading Three.js Preview…</span>
       </div>
     );
   }
 
-  if (error || !scene) {
+  if (error) {
     return (
-      <div className="w-screen h-screen bg-slate-950 flex flex-col items-center justify-center text-rose-400 gap-2 p-4 text-center">
-        <h2 className="text-base font-bold">Failed to load 3D Scene</h2>
-        <p className="text-xs text-slate-400 max-w-md">{error || 'Scene not found'}</p>
+      <div className="w-screen h-screen bg-[#090b10] flex flex-col items-center justify-center text-rose-300 gap-2 p-6 text-center">
+        <AlertTriangle className="w-6 h-6 text-rose-400" />
+        <h2 className="text-sm font-semibold">Unable to Load Preview</h2>
+        <p className="text-xs text-slate-400 max-w-md font-mono">{error}</p>
       </div>
     );
   }
 
   return (
-    <div className="w-screen h-screen overflow-hidden bg-slate-950">
-      <McpPreviewWidget
-        scene={scene}
-        importedAssets={importedAssets}
+    <div className="w-screen h-screen overflow-hidden bg-[#090b10]">
+      <SandboxPreviewWidget
+        previewSession={previewSession}
+        savedScene={savedScene}
+        supportedVideoFormats={videoFormats}
         isMcpEmbed={true}
-        onUpdateScene={(updates) => {
-          setScene((prev) => (prev ? { ...prev, ...updates } : prev));
-        }}
+        onPreviewUpdated={(updated) => setPreviewSession(updated)}
       />
     </div>
   );
