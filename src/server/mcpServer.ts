@@ -16,6 +16,7 @@ import { sceneStore } from './sceneStore.ts';
 import { assetStore } from './assetStore.ts';
 import { startServerVideoRender } from './videoRenderer.ts';
 import { validateAndSanitizeSceneSpec } from '../sandbox/sandboxSecurity.ts';
+import { ThreeSoftwareSceneRenderer } from './threeSoftwareRasterizer.ts';
 
 export const UI_TEMPLATE_URI = 'ui://threejs/preview.html';
 
@@ -727,11 +728,25 @@ export async function executeTool(
         });
       }
 
-      // Ensure unique scene ID generation unless explicitly provided
       const { id: _ignoredId, ...specWithoutId } = validation.sanitizedSpec;
       const scene = sceneStore.createScene(
         args.id ? validation.sanitizedSpec : specWithoutId
       );
+
+      // Verify that renderer can initialize this 3D scene specification without throwing
+      const renderCheck = ThreeSoftwareSceneRenderer.verifyScene(scene);
+      if (!renderCheck.ok) {
+        return validateResult({
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `Scene creation rejected: 3D renderer failed to initialize scene graph (${renderCheck.error}).`,
+            },
+          ],
+        });
+      }
+
       const previewResource = sceneStore.getPreviewResource(scene.id, baseUrl)!;
       const previewUrl = previewResource.metadata.interactiveUrl;
 

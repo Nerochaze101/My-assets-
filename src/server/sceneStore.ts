@@ -18,6 +18,7 @@ import type {
 import { DEFAULT_SCENES } from './defaultScenes.ts';
 import { assetStore } from './assetStore.ts';
 import { postgresAssetStore, isDatabaseConfigured } from './postgresAssetStore.ts';
+import { normalizeSceneSpec } from '../engine/sceneNormalization.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
 const SCENES_FILE = path.join(DATA_DIR, 'scenes.json');
@@ -186,20 +187,22 @@ class SceneStore {
 
   public async getAllScenesAsync(): Promise<SceneSpec[]> {
     await this.ensureInitialized();
-    return Array.from(this.scenes.values());
+    return Array.from(this.scenes.values()).map((s) => normalizeSceneSpec(s));
   }
 
   public getAllScenes(): SceneSpec[] {
-    return Array.from(this.scenes.values());
+    return Array.from(this.scenes.values()).map((s) => normalizeSceneSpec(s));
   }
 
   public async getSceneAsync(id: string): Promise<SceneSpec | undefined> {
     await this.ensureInitialized();
-    return this.scenes.get(id);
+    const s = this.scenes.get(id);
+    return s ? normalizeSceneSpec(s) : undefined;
   }
 
   public getScene(id: string): SceneSpec | undefined {
-    return this.scenes.get(id);
+    const s = this.scenes.get(id);
+    return s ? normalizeSceneSpec(s) : undefined;
   }
 
   public createScene(spec: Partial<SceneSpec>): SceneSpec {
@@ -384,12 +387,13 @@ class SceneStore {
       updatedAt: now,
     };
 
-    this.scenes.set(id, fullScene);
+    const normalizedScene = normalizeSceneSpec(fullScene);
+    this.scenes.set(id, normalizedScene);
     this.saveToDisk();
     if (isDatabaseConfigured()) {
-      void postgresAssetStore.saveScene(fullScene);
+      void postgresAssetStore.saveScene(normalizedScene);
     }
-    return fullScene;
+    return normalizedScene;
   }
 
   public resolveSceneAssets(scene: SceneSpec): ResolvedSceneAssets {

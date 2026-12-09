@@ -814,6 +814,16 @@ export const importedModules = ${JSON.stringify(importedModulesPayload)};
 ${inlineAssetRunnerJs}
 
 export function createThreeScene(container) {
+  function _toVec(v, fallback) {
+    if (Array.isArray(v)) {
+      return [Number.isFinite(+v[0]) ? +v[0] : fallback[0], Number.isFinite(+v[1]) ? +v[1] : fallback[1], Number.isFinite(+v[2]) ? +v[2] : fallback[2]];
+    }
+    if (v && typeof v === 'object') {
+      return [Number.isFinite(+v.x) ? +v.x : fallback[0], Number.isFinite(+v.y) ? +v.y : fallback[1], Number.isFinite(+v.z) ? +v.z : fallback[2]];
+    }
+    return fallback;
+  }
+
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(sceneSpec.background?.color || '#0d111a');
   if (sceneSpec.background?.fog) {
@@ -823,7 +833,8 @@ export function createThreeScene(container) {
   const width = container.clientWidth || 800;
   const height = container.clientHeight || 500;
   const camera = new THREE.PerspectiveCamera(sceneSpec.camera.fov || 45, width / height, 0.1, 1000);
-  camera.position.set(...(sceneSpec.camera.position || [4, 3, 5]));
+  const cp = _toVec(sceneSpec.camera?.position, [4, 3, 5]);
+  camera.position.set(cp[0], cp[1], cp[2]);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setSize(width, height);
@@ -833,7 +844,8 @@ export function createThreeScene(container) {
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  controls.target.set(...(sceneSpec.camera.target || [0, 1, 0]));
+  const ct = _toVec(sceneSpec.camera?.target, [0, 1, 0]);
+  controls.target.set(ct[0], ct[1], ct[2]);
 
   const objectsMap = new Map();
   const lightsMap = new Map();
@@ -845,15 +857,15 @@ export function createThreeScene(container) {
       light = new THREE.HemisphereLight(l.color, l.groundColor || '#0f172a', l.intensity);
     } else if (l.type === 'point') {
       light = new THREE.PointLight(l.color, l.intensity, 15);
-      if (l.position) light.position.set(...l.position);
+      if (l.position) { const lp = _toVec(l.position, [5, 10, 5]); light.position.set(lp[0], lp[1], lp[2]); }
     } else if (l.type === 'spot') {
       light = new THREE.SpotLight(l.color, l.intensity, 20, Math.PI / 6, 0.3);
-      if (l.position) light.position.set(...l.position);
+      if (l.position) { const lp = _toVec(l.position, [5, 10, 5]); light.position.set(lp[0], lp[1], lp[2]); }
     } else if (l.type === 'ambient') {
       light = new THREE.AmbientLight(l.color, l.intensity);
     } else {
       light = new THREE.DirectionalLight(l.color, l.intensity);
-      if (l.position) light.position.set(...l.position);
+      if (l.position) { const lp = _toVec(l.position, [5, 10, 5]); light.position.set(lp[0], lp[1], lp[2]); }
       light.castShadow = !!l.castShadow;
     }
     scene.add(light);
@@ -878,9 +890,12 @@ export function createThreeScene(container) {
       emissiveIntensity: o.material?.emissiveIntensity ?? 0,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(...o.position);
-    mesh.rotation.set(...o.rotation);
-    mesh.scale.set(...o.scale);
+    const pos = _toVec(o.position, [0, 0, 0]);
+    const rot = _toVec(o.rotation, [0, 0, 0]);
+    const scl = _toVec(o.scale, [1, 1, 1]);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.rotation.set(rot[0], rot[1], rot[2]);
+    mesh.scale.set(scl[0], scl[1], scl[2]);
     mesh.castShadow = !!o.castShadow;
     mesh.receiveShadow = !!o.receiveShadow;
     scene.add(mesh);
@@ -1001,8 +1016,19 @@ export function createThreeScene(container) {
       scene.fog = new THREE.Fog(sceneData.background.fog.color, sceneData.background.fog.near, sceneData.background.fog.far);
     }
 
+    function _toVec(v, fallback) {
+      if (Array.isArray(v)) {
+        return [Number.isFinite(+v[0]) ? +v[0] : fallback[0], Number.isFinite(+v[1]) ? +v[1] : fallback[1], Number.isFinite(+v[2]) ? +v[2] : fallback[2]];
+      }
+      if (v && typeof v === 'object') {
+        return [Number.isFinite(+v.x) ? +v.x : fallback[0], Number.isFinite(+v.y) ? +v.y : fallback[1], Number.isFinite(+v.z) ? +v.z : fallback[2]];
+      }
+      return fallback;
+    }
+
     const camera = new THREE.PerspectiveCamera(sceneData.camera?.fov || 45, window.innerWidth / window.innerHeight, 0.1, 1000);
-    camera.position.set(...(sceneData.camera?.position || [4, 3, 5]));
+    const cp = _toVec(sceneData.camera?.position, [4, 3, 5]);
+    camera.position.set(cp[0], cp[1], cp[2]);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -1012,7 +1038,8 @@ export function createThreeScene(container) {
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.target.set(...(sceneData.camera?.target || [0, 1, 0]));
+    const ct = _toVec(sceneData.camera?.target, [0, 1, 0]);
+    controls.target.set(ct[0], ct[1], ct[2]);
 
     const objectsMap = new Map();
     const lightsMap = new Map();
@@ -1021,10 +1048,10 @@ export function createThreeScene(container) {
     for (const l of sceneData.lights || []) {
       let light;
       if (l.type === 'hemisphere') light = new THREE.HemisphereLight(l.color, l.groundColor || '#0f172a', l.intensity);
-      else if (l.type === 'point') { light = new THREE.PointLight(l.color, l.intensity, 15); if (l.position) light.position.set(...l.position); }
-      else if (l.type === 'spot') { light = new THREE.SpotLight(l.color, l.intensity, 20, Math.PI / 6, 0.3); if (l.position) light.position.set(...l.position); }
+      else if (l.type === 'point') { light = new THREE.PointLight(l.color, l.intensity, 15); if (l.position) { const lp = _toVec(l.position, [5, 10, 5]); light.position.set(lp[0], lp[1], lp[2]); } }
+      else if (l.type === 'spot') { light = new THREE.SpotLight(l.color, l.intensity, 20, Math.PI / 6, 0.3); if (l.position) { const lp = _toVec(l.position, [5, 10, 5]); light.position.set(lp[0], lp[1], lp[2]); } }
       else if (l.type === 'ambient') light = new THREE.AmbientLight(l.color, l.intensity);
-      else { light = new THREE.DirectionalLight(l.color, l.intensity); if (l.position) light.position.set(...l.position); light.castShadow = !!l.castShadow; }
+      else { light = new THREE.DirectionalLight(l.color, l.intensity); if (l.position) { const lp = _toVec(l.position, [5, 10, 5]); light.position.set(lp[0], lp[1], lp[2]); } light.castShadow = !!l.castShadow; }
       scene.add(light);
       lightsMap.set(l.id, light);
     }
@@ -1047,9 +1074,12 @@ export function createThreeScene(container) {
         emissiveIntensity: o.material?.emissiveIntensity ?? 0,
       });
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.set(...o.position);
-      mesh.rotation.set(...o.rotation);
-      mesh.scale.set(...o.scale);
+      const pos = _toVec(o.position, [0, 0, 0]);
+      const rot = _toVec(o.rotation, [0, 0, 0]);
+      const scl = _toVec(o.scale, [1, 1, 1]);
+      mesh.position.set(pos[0], pos[1], pos[2]);
+      mesh.rotation.set(rot[0], rot[1], rot[2]);
+      mesh.scale.set(scl[0], scl[1], scl[2]);
       mesh.castShadow = !!o.castShadow;
       mesh.receiveShadow = !!o.receiveShadow;
       scene.add(mesh);

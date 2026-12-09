@@ -4,6 +4,7 @@
  */
 
 import type { SceneSpec } from '../types/scene.ts';
+import { normalizeSceneSpec } from '../engine/sceneNormalization.ts';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -199,10 +200,12 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
     updatedAt: new Date().toISOString(),
   };
 
+  const normalizedSpec = errors.length === 0 ? normalizeSceneSpec(sanitizedSpec) : undefined;
+
   return {
     isValid: errors.length === 0,
     errors,
-    sanitizedSpec: errors.length === 0 ? sanitizedSpec : undefined,
+    sanitizedSpec: normalizedSpec,
   };
 }
 

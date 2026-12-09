@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import type { ObjectSpec } from '../types/scene.ts';
+import { toVec3Tuple } from './sceneNormalization.ts';
 
 function createOffscreenCanvas(width = 512, height = 512): any {
   if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
@@ -660,9 +661,12 @@ export function createObjectFromSpec(spec: ObjectSpec): THREE.Object3D {
   }
 
   obj.name = spec.id;
-  obj.position.set(...spec.position);
-  obj.rotation.set(...spec.rotation);
-  obj.scale.set(...spec.scale);
+  const pos = toVec3Tuple(spec.position, [0, 0, 0]);
+  const rot = toVec3Tuple(spec.rotation, [0, 0, 0]);
+  const scl = toVec3Tuple(spec.scale, [1, 1, 1]);
+  obj.position.set(pos[0], pos[1], pos[2]);
+  obj.rotation.set(rot[0], rot[1], rot[2]);
+  obj.scale.set(scl[0], scl[1], scl[2]);
 
   return obj;
 }

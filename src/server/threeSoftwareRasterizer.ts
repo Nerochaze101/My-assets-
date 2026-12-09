@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { ImportedAsset, SceneSpec } from '../types/scene.ts';
 import { createObjectFromSpec } from '../engine/proceduralModels.ts';
 import { composeSceneAssets, composeSceneAssetsAsync, type ComposedSceneResult, type SupportingCharacterModuleInput, type VehicleModuleInput } from '../engine/htmlAssetRuntime.ts';
+import { normalizeSceneSpec, toVec3Tuple } from '../engine/sceneNormalization.ts';
 
 interface ClipVertex {
   x: number;
@@ -52,8 +53,10 @@ function interpolateNumber(keyframes: any[], time: number): number {
 
 function interpolateVector3(keyframes: any[], time: number): THREE.Vector3 {
   if (!keyframes || keyframes.length === 0) return new THREE.Vector3();
-  const parse = (v: any) =>
-    new THREE.Vector3(...(Array.isArray(v) ? v : [v?.x || 0, v?.y || 0, v?.z || 0]));
+  const parse = (v: any) => {
+    const t = toVec3Tuple(v, [0, 0, 0]);
+    return new THREE.Vector3(t[0], t[1], t[2]);
+  };
   if (time <= keyframes[0].time) return parse(keyframes[0].value);
   if (time >= keyframes[keyframes.length - 1].time) return parse(keyframes[keyframes.length - 1].value);
   for (let i = 0; i < keyframes.length - 1; i++) {
@@ -113,6 +116,35 @@ function clipPolygonNear(poly: ClipVertex[]): ClipVertex[] {
  * Headless Three.js scene graph & 3D software rasterizer for real MP4/WebM server rendering.
  * Rasterizes real Three.js meshes, imported character/house modules, textures, lights, and camera shots.
  */
+function toSupportingModules(raw?: any[]): SupportingCharacterModuleInput[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  return raw.map((sc, idx) => ({
+    id: sc.asset ? sc.asset.id : sc.id || `sc-${idx + 1}`,
+    scriptModuleCode: sc.asset ? sc.asset.scriptModuleCode : sc.scriptModuleCode || '',
+    factoryName: sc.asset ? sc.asset.factoryName : sc.factoryName,
+    label: sc.label,
+    isNpc: sc.isNpc,
+    outfitVariant: sc.outfitVariant,
+    placement: sc.placement,
+    animationClip: sc.animationClip,
+    shirtColor: sc.shirtColor,
+    pantsColor: sc.pantsColor,
+    hairColor: sc.hairColor,
+  }));
+}
+
+function toVehicleModules(raw?: any[]): VehicleModuleInput[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  return raw.map((v, idx) => ({
+    id: v.id || `veh-${idx + 1}`,
+    scriptModuleCode: v.scriptModuleCode || '',
+    factoryName: v.factoryName,
+    position: toVec3Tuple(v.position, [idx === 0 ? 5.2 : -5.5 - idx * 2, 0, 12.5]),
+    rotationY: v.rotationY,
+    scale: v.scale,
+  }));
+}
+
 export class ThreeSoftwareSceneRenderer {
   private spec: SceneSpec;
   private scene: THREE.Scene;
@@ -128,17 +160,18 @@ export class ThreeSoftwareSceneRenderer {
   private zbuf: Float32Array;
 
   constructor(
-    spec: SceneSpec,
+    rawSpec: SceneSpec,
     width: number,
     height: number,
     resolvedAssets?: {
       character?: ImportedAsset;
       environment?: ImportedAsset;
-      supportingCharacters?: SupportingCharacterModuleInput[];
-      vehicles?: VehicleModuleInput[];
+      supportingCharacters?: any[];
+      vehicles?: any[];
     },
     skipSyncCompose = false
   ) {
+    const spec = normalizeSceneSpec(rawSpec);
     this.spec = spec;
     this.width = width;
     this.height = height;
@@ -155,9 +188,11 @@ export class ThreeSoftwareSceneRenderer {
       this.scene.fog = new THREE.Fog(spec.background.fog.color, spec.background.fog.near, spec.background.fog.far);
     }
 
+    const camPos = toVec3Tuple(spec.camera?.position, [4, 3, 5]);
+    const camTarget = toVec3Tuple(spec.camera?.target, [0, 1, 0]);
     this.camera = new THREE.PerspectiveCamera(spec.camera?.fov || 45, width / height, 0.1, 1000);
-    this.camera.position.set(...(spec.camera?.position || [4, 3, 5]));
-    this.cameraLookAt.set(...(spec.camera?.target || [0, 1, 0]));
+    this.camera.position.set(camPos[0], camPos[1], camPos[2]);
+    this.cameraLookAt.set(camTarget[0], camTarget[1], camTarget[2]);
 
     // Build lights
     for (const lightSpec of spec.lights || []) {
@@ -166,18 +201,27 @@ export class ThreeSoftwareSceneRenderer {
       switch (lightSpec.type) {
         case 'directional':
           light = new THREE.DirectionalLight(color, lightSpec.intensity);
-          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.position) {
+            const lp = toVec3Tuple(lightSpec.position, [5, 10, 5]);
+            light.position.set(lp[0], lp[1], lp[2]);
+          }
           break;
         case 'hemisphere':
           light = new THREE.HemisphereLight(color, lightSpec.groundColor || '#0f172a', lightSpec.intensity);
           break;
         case 'point':
           light = new THREE.PointLight(color, lightSpec.intensity, 15);
-          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.position) {
+            const lp = toVec3Tuple(lightSpec.position, [5, 10, 5]);
+            light.position.set(lp[0], lp[1], lp[2]);
+          }
           break;
         case 'spot':
           light = new THREE.SpotLight(color, lightSpec.intensity, 20, Math.PI / 6, 0.3);
-          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.position) {
+            const lp = toVec3Tuple(lightSpec.position, [5, 10, 5]);
+            light.position.set(lp[0], lp[1], lp[2]);
+          }
           break;
         case 'ambient':
         default:
@@ -196,10 +240,13 @@ export class ThreeSoftwareSceneRenderer {
       this.objectsMap.set(objSpec.id, obj);
     }
 
+    const supModules = toSupportingModules(resolvedAssets?.supportingCharacters);
+    const vehModules = toVehicleModules(resolvedAssets?.vehicles);
+
     // Compose imported character/environment Three.js modules synchronously if requested
     if (
       !skipSyncCompose &&
-      (spec.characterAsset || spec.environmentAsset || resolvedAssets?.supportingCharacters?.length || resolvedAssets?.vehicles?.length)
+      (spec.characterAsset || spec.environmentAsset || supModules?.length || vehModules?.length)
     ) {
       const charAsset = resolvedAssets?.character;
       const envAsset = resolvedAssets?.environment;
@@ -211,8 +258,8 @@ export class ThreeSoftwareSceneRenderer {
           environmentModule: envAsset
             ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
             : undefined,
-          supportingCharacterModules: resolvedAssets?.supportingCharacters,
-          vehicleModules: resolvedAssets?.vehicles,
+          supportingCharacterModules: supModules,
+          vehicleModules: vehModules,
           characterPlacement: spec.characterPlacement,
           animationClip: spec.animationClip,
         })
@@ -221,22 +268,26 @@ export class ThreeSoftwareSceneRenderer {
   }
 
   public static async create(
-    spec: SceneSpec,
+    rawSpec: SceneSpec,
     width: number,
     height: number,
     resolvedAssets?: {
       character?: ImportedAsset;
       environment?: ImportedAsset;
-      supportingCharacters?: SupportingCharacterModuleInput[];
-      vehicles?: VehicleModuleInput[];
+      supportingCharacters?: any[];
+      vehicles?: any[];
     }
   ): Promise<ThreeSoftwareSceneRenderer> {
+    const spec = normalizeSceneSpec(rawSpec);
     const renderer = new ThreeSoftwareSceneRenderer(spec, width, height, resolvedAssets, true);
+    const supModules = toSupportingModules(resolvedAssets?.supportingCharacters);
+    const vehModules = toVehicleModules(resolvedAssets?.vehicles);
+
     if (
       spec.characterAsset ||
       spec.environmentAsset ||
-      resolvedAssets?.supportingCharacters?.length ||
-      resolvedAssets?.vehicles?.length
+      supModules?.length ||
+      vehModules?.length
     ) {
       const charAsset = resolvedAssets?.character;
       const envAsset = resolvedAssets?.environment;
@@ -247,14 +298,31 @@ export class ThreeSoftwareSceneRenderer {
         environmentModule: envAsset
           ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
           : undefined,
-        supportingCharacterModules: resolvedAssets?.supportingCharacters,
-        vehicleModules: resolvedAssets?.vehicles,
+        supportingCharacterModules: supModules,
+        vehicleModules: vehModules,
         characterPlacement: spec.characterPlacement,
         animationClip: spec.animationClip,
       });
       renderer.applyComposedAssets(composed);
     }
     return renderer;
+  }
+
+  public static verifyScene(rawSpec: any): { ok: boolean; error?: string; normalizedSpec: SceneSpec } {
+    try {
+      const normalized = normalizeSceneSpec(rawSpec);
+      for (const objSpec of normalized.objects) {
+        const obj = createObjectFromSpec(objSpec);
+        if (!obj) throw new Error(`Failed to instantiate procedural object "${objSpec.id}"`);
+      }
+      return { ok: true, normalizedSpec: normalized };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || String(err),
+        normalizedSpec: normalizeSceneSpec(rawSpec),
+      };
+    }
   }
 
   private applyComposedAssets(composed: ComposedSceneResult) {
@@ -373,14 +441,18 @@ export class ThreeSoftwareSceneRenderer {
       if (this.activeShotIdx !== targetIdx) {
         this.activeShotIdx = targetIdx;
       }
-      const shotPos = new THREE.Vector3(...curShot.position);
-      const shotTarget = new THREE.Vector3(...curShot.target);
+      const curPos = toVec3Tuple(curShot.position, [this.camera.position.x, this.camera.position.y, this.camera.position.z]);
+      const curTgt = toVec3Tuple(curShot.target, [this.cameraLookAt.x, this.cameraLookAt.y, this.cameraLookAt.z]);
+      const shotPos = new THREE.Vector3(curPos[0], curPos[1], curPos[2]);
+      const shotTarget = new THREE.Vector3(curTgt[0], curTgt[1], curTgt[2]);
       if (nextShot) {
         const span = Math.max(0.2, nextShot.time - curShot.time);
         const alpha = Math.max(0, Math.min(1, (time - curShot.time) / span));
         const smooth = alpha * alpha * (3 - 2 * alpha) * 0.35;
-        shotPos.lerp(new THREE.Vector3(...nextShot.position), smooth);
-        shotTarget.lerp(new THREE.Vector3(...nextShot.target), smooth);
+        const nxtPos = toVec3Tuple(nextShot.position, curPos);
+        const nxtTgt = toVec3Tuple(nextShot.target, curTgt);
+        shotPos.lerp(new THREE.Vector3(nxtPos[0], nxtPos[1], nxtPos[2]), smooth);
+        shotTarget.lerp(new THREE.Vector3(nxtTgt[0], nxtTgt[1], nxtTgt[2]), smooth);
       }
       this.camera.position.copy(shotPos);
       this.cameraLookAt.copy(shotTarget);

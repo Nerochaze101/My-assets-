@@ -11,6 +11,7 @@ import { createObjectFromSpec } from './proceduralModels';
 import { audioSynthesizer } from './audioSynthesizer';
 import { validateAndSanitizeSceneSpec, executeSandboxedScript } from '../sandbox/sandboxSecurity';
 import { composeSceneAssetsAsync, type ComposedSceneResult } from './htmlAssetRuntime';
+import { normalizeSceneSpec, toVec3Tuple } from './sceneNormalization';
 
 export interface ImportedAssetsBundle {
   character?: ImportedAsset | null;
@@ -72,7 +73,7 @@ export class SceneEngine {
     importedAssets?: ImportedAssetsBundle
   ) {
     this.container = container;
-    this.currentSpec = spec;
+    this.currentSpec = normalizeSceneSpec(spec);
     this.onStatsUpdate = onStatsUpdate;
     this.importedAssets = importedAssets;
 
@@ -117,22 +118,24 @@ export class SceneEngine {
     this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     pmremGenerator.dispose();
 
-    // 4. Camera
-    this.camera = new THREE.PerspectiveCamera(spec.camera.fov || 45, width / height, 0.1, 1000);
-    this.camera.position.set(...spec.camera.position);
+    // 4. Camera (Safely normalized coordinates)
+    const camPos = toVec3Tuple(this.currentSpec.camera.position, [4, 3, 5]);
+    const camTarget = toVec3Tuple(this.currentSpec.camera.target, [0, 1, 0]);
+    this.camera = new THREE.PerspectiveCamera(this.currentSpec.camera.fov || 45, width / height, 0.1, 1000);
+    this.camera.position.set(camPos[0], camPos[1], camPos[2]);
 
     // 5. OrbitControls (Enhanced for Touch / Mobile)
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.05;
-    this.controls.target.set(...spec.camera.target);
+    this.controls.target.set(camTarget[0], camTarget[1], camTarget[2]);
     this.controls.touches = {
       ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN,
     };
 
     // 6. Build Scene Graph
-    this.buildScene(spec);
+    this.buildScene(this.currentSpec);
 
     // 7. Event listeners
     window.addEventListener('resize', this.handleResize);
@@ -155,7 +158,8 @@ export class SceneEngine {
   };
 
   public loadScene(spec: SceneSpec, importedAssets?: ImportedAssetsBundle) {
-    this.currentSpec = spec;
+    const normalized = normalizeSceneSpec(spec);
+    this.currentSpec = normalized;
     this.importedAssets = importedAssets ?? this.importedAssets;
     this.currentTime = 0;
     this.audioTriggered = false;
@@ -176,7 +180,7 @@ export class SceneEngine {
     this.objectsMap.clear();
     this.lightsMap.clear();
 
-    this.buildScene(spec);
+    this.buildScene(normalized);
   }
 
   private buildScene(spec: SceneSpec) {
@@ -202,7 +206,10 @@ export class SceneEngine {
       switch (lightSpec.type) {
         case 'directional':
           light = new THREE.DirectionalLight(color, lightSpec.intensity);
-          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.position) {
+            const lp = toVec3Tuple(lightSpec.position, [5, 10, 5]);
+            light.position.set(lp[0], lp[1], lp[2]);
+          }
           if (lightSpec.castShadow && !this.isSoftwareGl) {
             light.castShadow = true;
             (light as THREE.DirectionalLight).shadow.mapSize.width = 1024;
@@ -222,12 +229,18 @@ export class SceneEngine {
           break;
         case 'point':
           light = new THREE.PointLight(color, lightSpec.intensity, 15);
-          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.position) {
+            const lp = toVec3Tuple(lightSpec.position, [5, 10, 5]);
+            light.position.set(lp[0], lp[1], lp[2]);
+          }
           if (lightSpec.castShadow && !this.isSoftwareGl) light.castShadow = true;
           break;
         case 'spot':
           light = new THREE.SpotLight(color, lightSpec.intensity, 20, Math.PI / 6, 0.3);
-          if (lightSpec.position) light.position.set(...lightSpec.position);
+          if (lightSpec.position) {
+            const lp = toVec3Tuple(lightSpec.position, [5, 10, 5]);
+            light.position.set(lp[0], lp[1], lp[2]);
+          }
           if (lightSpec.castShadow && !this.isSoftwareGl) light.castShadow = true;
           break;
         case 'ambient':
@@ -325,8 +338,10 @@ export class SceneEngine {
     }
 
     // Default Camera
-    this.camera.position.set(...spec.camera.position);
-    this.controls.target.set(...spec.camera.target);
+    const camPos = toVec3Tuple(spec.camera.position, [4, 3, 5]);
+    const camTarget = toVec3Tuple(spec.camera.target, [0, 1, 0]);
+    this.camera.position.set(camPos[0], camPos[1], camPos[2]);
+    this.controls.target.set(camTarget[0], camTarget[1], camTarget[2]);
     this.controls.update();
 
     // Sandboxed Custom Procedural Script (if provided)
@@ -366,8 +381,10 @@ export class SceneEngine {
     this.activeShotIndex = shotIndex;
     this.cameraStartPos.copy(this.camera.position);
     this.cameraStartLookAt.copy(this.controls.target);
-    this.cameraTargetPos.set(...shot.position);
-    this.cameraTargetLookAt.set(...shot.target);
+    const sp = toVec3Tuple(shot.position, [this.camera.position.x, this.camera.position.y, this.camera.position.z]);
+    const st = toVec3Tuple(shot.target, [this.controls.target.x, this.controls.target.y, this.controls.target.z]);
+    this.cameraTargetPos.set(sp[0], sp[1], sp[2]);
+    this.cameraTargetLookAt.set(st[0], st[1], st[2]);
     this.cameraTransitionProgress = 0.0;
   }
 
@@ -532,7 +549,10 @@ export class SceneEngine {
 
   private interpolateVector3(keyframes: any[], time: number): THREE.Vector3 {
     if (keyframes.length === 0) return new THREE.Vector3();
-    const parse = (v: any) => new THREE.Vector3(...(Array.isArray(v) ? v : [v.x || 0, v.y || 0, v.z || 0]));
+    const parse = (v: any) => {
+      const t = toVec3Tuple(v, [0, 0, 0]);
+      return new THREE.Vector3(t[0], t[1], t[2]);
+    };
 
     if (time <= keyframes[0].time) return parse(keyframes[0].value);
     if (time >= keyframes[keyframes.length - 1].time) return parse(keyframes[keyframes.length - 1].value);

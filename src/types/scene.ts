@@ -125,6 +125,14 @@ export interface SupportingCharacterSpec {
   hairColor?: string;
 }
 
+export type CameraSpec = {
+  type: 'perspective';
+  fov: number;
+  position: [number, number, number];
+  target: [number, number, number];
+  shots?: CameraShot[];
+};
+
 export interface SceneSpec {
   id: string;
   title: string;
@@ -148,13 +156,7 @@ export interface SceneSpec {
       far: number;
     };
   };
-  camera: {
-    type: 'perspective';
-    fov: number;
-    position: [number, number, number];
-    target: [number, number, number];
-    shots?: CameraShot[];
-  };
+  camera: CameraSpec;
   lights: LightSpec[];
   objects: ObjectSpec[];
   animations: AnimationSpec[];

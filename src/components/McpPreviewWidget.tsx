@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { SceneSpec } from '../types/scene';
 import { SceneEngine, SceneEngineStats, type ImportedAssetsBundle } from '../engine/SceneEngine';
+import { normalizeSceneSpec } from '../engine/sceneNormalization';
 import { videoRecorder, VideoRecordingResult } from '../services/videoRecorder';
 import { audioSynthesizer } from '../engine/audioSynthesizer';
 
@@ -42,6 +43,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
   importedAssets,
   isMcpEmbed = false,
 }) => {
+  const normalizedScene = React.useMemo(() => normalizeSceneSpec(scene), [scene]);
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<SceneEngine | null>(null);
@@ -60,7 +62,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
     drawCalls: 12,
     triangles: 4200,
     currentTime: 0,
-    duration: scene.duration,
+    duration: normalizedScene.duration,
     activeCameraShot: 'Master Wide',
   });
 
@@ -81,15 +83,38 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
     try {
       engine = new SceneEngine(
         containerRef.current,
-        scene,
+        normalizedScene,
         (newStats) => {
           setStats(newStats);
           setCurrentTime(newStats.currentTime);
         },
         importedAssets
       );
+
+      // Report actual initialization success to parent window
+      try {
+        window.parent.postMessage(
+          {
+            type: 'NCH_PREVIEW_INITIALIZED',
+            sceneId: normalizedScene.id,
+            status: 'ready',
+          },
+          '*'
+        );
+      } catch {}
     } catch (err: any) {
-      setEngineError(err?.message || 'Failed to initialize Three.js scene engine.');
+      const errMsg = err?.message || 'Failed to initialize Three.js scene engine.';
+      setEngineError(errMsg);
+      try {
+        window.parent.postMessage(
+          {
+            type: 'NCH_PREVIEW_ERROR',
+            sceneId: normalizedScene.id,
+            error: errMsg,
+          },
+          '*'
+        );
+      } catch {}
       return;
     }
 
