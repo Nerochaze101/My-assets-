@@ -126,10 +126,12 @@ async function runFfmpegRender(
     const renderH = Math.max(240, Math.round(height / scaleDown / 2) * 2);
     const totalFrames = Math.max(1, Math.round(duration * renderFps));
 
-    const resolvedAssets = sceneStore.resolveSceneAssets(scene);
-    rasterizer = new ThreeSoftwareSceneRenderer(scene, renderW, renderH, {
+    const resolvedAssets = await sceneStore.resolveSceneAssetsAsync(scene);
+    rasterizer = await ThreeSoftwareSceneRenderer.create(scene, renderW, renderH, {
       character: resolvedAssets.character,
       environment: resolvedAssets.environment,
+      supportingCharacters: resolvedAssets.supportingCharacters,
+      vehicles: resolvedAssets.vehicles,
     });
 
     const titleText = escapeDrawtext(scene.title);

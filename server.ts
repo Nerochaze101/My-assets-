@@ -53,8 +53,8 @@ const isProd = process.env.NODE_ENV === 'production' || (!isDevCli && fs.existsS
 // Raw binary upload support for browser-rendered WebM/MP4 videos
 app.use('/api/renders/:jobId/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: '100mb' }));
 
-// Enable CORS and JSON parsing
-app.use(express.json({ limit: '15mb' }));
+// Enable CORS and JSON parsing (50mb supports 9.5MB+ embedded Three.js HTML character files)
+app.use(express.json({ limit: '50mb' }));
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -381,40 +381,94 @@ app.post(['/mcp', '/mcp/message', '/mcp/messages'], async (req: Request, res: Re
 });
 
 // REST API Routes
-app.get('/api/scenes', (_req: Request, res: Response) => {
-  res.json({ scenes: sceneStore.getAllScenes() });
+app.get('/api/scenes', async (_req: Request, res: Response) => {
+  res.json({ scenes: await sceneStore.getAllScenesAsync() });
 });
 
-app.get('/api/scenes/:id', (req: Request, res: Response) => {
-  const scene = sceneStore.getScene(req.params.id);
+app.get('/api/scenes/:id', async (req: Request, res: Response) => {
+  const scene = await sceneStore.getSceneAsync(req.params.id);
   if (!scene) return res.status(404).json({ error: 'Scene not found' });
-  const resolved = sceneStore.resolveSceneAssets(scene);
+  const resolved = await sceneStore.resolveSceneAssetsAsync(scene);
   res.json({
     scene,
     controlState: sceneStore.getControlState(scene.id),
     importedAssets: {
       character: resolved.character || null,
       environment: resolved.environment || null,
+      supportingCharacters: resolved.supportingCharacters,
+      vehicles: resolved.vehicles,
     },
     missingAssets: resolved.missing,
   });
 });
 
-app.post('/api/scenes', (req: Request, res: Response) => {
+app.post('/api/scenes', async (req: Request, res: Response) => {
   const validation = validateAndSanitizeSceneSpec(req.body);
   if (!validation.isValid || !validation.sanitizedSpec) {
     return res.status(400).json({ error: validation.errors.join('; ') });
   }
-  const spec = validation.sanitizedSpec;
-  if (spec.characterAsset && !assetStore.getAsset(spec.characterAsset)) {
+  const spec = { ...validation.sanitizedSpec };
+  let resolvedEnv: any = null;
+  if (spec.characterAsset && !(await assetStore.getAssetAsync(spec.characterAsset))) {
     return res.status(400).json({
       error: `Character asset "${spec.characterAsset}" is not registered. Import it first via POST /api/assets/import.`,
     });
   }
-  if (spec.environmentAsset && !assetStore.getAsset(spec.environmentAsset)) {
-    return res.status(400).json({
-      error: `Environment asset "${spec.environmentAsset}" is not registered. Import it first via POST /api/assets/import.`,
-    });
+  if (spec.environmentAsset) {
+    resolvedEnv = await assetStore.getAssetAsync(spec.environmentAsset);
+    if (!resolvedEnv) {
+      return res.status(400).json({
+        error: `Environment asset "${spec.environmentAsset}" is not registered. Import it first via POST /api/assets/import.`,
+      });
+    }
+  }
+  if (Array.isArray(spec.supportingCharacters)) {
+    for (const sup of spec.supportingCharacters) {
+      if (!sup?.assetId || !(await assetStore.getAssetAsync(sup.assetId))) {
+        return res.status(400).json({
+          error: `Supporting character asset "${sup?.assetId || ''}" is not registered.`,
+        });
+      }
+    }
+  }
+  if (Array.isArray(spec.vehicleAssets)) {
+    for (const vid of spec.vehicleAssets) {
+      if (!vid || !(await assetStore.getAssetAsync(vid))) {
+        return res.status(400).json({
+          error: `Vehicle asset "${vid}" is not registered.`,
+        });
+      }
+    }
+  }
+  if (Number(spec.autoNpcs) > 0 || spec.autoVehicles) {
+    await assetStore.getAllAssetsAsync(false);
+  }
+  if (!req.body?.camera && (spec.characterAsset || spec.environmentAsset)) {
+    const spawn = resolvedEnv?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
+    const envSize = resolvedEnv?.placementHints?.boundsSize || [8, 4, 8];
+    const rawSpan = Math.max(envSize[0], envSize[2]);
+    const clampedSpan = rawSpan > 80 ? 18 : rawSpan;
+    const dist = Math.max(4.5, Math.min(10.5, clampedSpan * 0.5));
+    spec.camera = {
+      type: 'perspective',
+      fov: 45,
+      position: [spawn[0] + dist * 0.85, spawn[1] + 2.6, spawn[2] + dist],
+      target: [spawn[0], spawn[1] + 1.0, spawn[2]],
+      shots: [
+        {
+          time: 0,
+          name: 'Establishing Shot',
+          position: [spawn[0] + dist * 1.1, spawn[1] + 3.2, spawn[2] + dist * 1.1],
+          target: [spawn[0], spawn[1] + 1.0, spawn[2]],
+        },
+        {
+          time: Math.max(1.5, (Number(spec.duration) || 8) * 0.4),
+          name: 'Character Medium Shot',
+          position: [spawn[0] + 2.2, spawn[1] + 1.55, spawn[2] + 2.8],
+          target: [spawn[0], spawn[1] + 1.1, spawn[2]],
+        },
+      ],
+    };
   }
   const scene = sceneStore.createScene(spec);
   const baseUrl = getBaseUrl(req);
@@ -486,10 +540,10 @@ app.get('/api/scenes/:id/preview-resource', (req: Request, res: Response) => {
 
 // Video Rendering & Download Routes
 app.post('/api/scenes/:id/render-video', async (req: Request, res: Response) => {
-  const scene = sceneStore.getScene(req.params.id);
+  const scene = await sceneStore.getSceneAsync(req.params.id);
   if (!scene) return res.status(404).json({ error: 'Scene not found' });
 
-  const resolved = sceneStore.resolveSceneAssets(scene);
+  const resolved = await sceneStore.resolveSceneAssetsAsync(scene);
   if (resolved.missing.length > 0) {
     return res.status(400).json({ error: `Cannot render scene: ${resolved.missing.join('; ')}` });
   }
@@ -561,57 +615,71 @@ app.get('/api/scenes/:id/video-download', (req: Request, res: Response) => {
   res.send(blob.buffer);
 });
 
-app.get('/api/assets', (_req: Request, res: Response) => {
+app.get('/api/assets', async (_req: Request, res: Response) => {
+  const importedAssets = await assetStore.getAllAssetsAsync(false);
   res.json({
     ...sceneStore.getAssetCatalog(),
-    importedAssets: assetStore.getAllAssets(false),
+    categories: assetStore.getCategories(),
+    importedAssets,
   });
 });
 
-app.get('/api/assets/imported', (req: Request, res: Response) => {
-  const includeCode = req.query.includeCode === 'true';
-  res.json({ assets: assetStore.getAllAssets(includeCode) });
+app.get('/api/assets/categories', async (_req: Request, res: Response) => {
+  await assetStore.ensureInitialized();
+  res.json({ categories: assetStore.getCategories() });
 });
 
-app.get('/api/assets/imported/:id', (req: Request, res: Response) => {
-  const asset = assetStore.getAsset(req.params.id);
+app.get('/api/assets/imported', async (req: Request, res: Response) => {
+  const includeCode = req.query.includeCode === 'true';
+  const assets = await assetStore.getAllAssetsAsync(includeCode);
+  res.json({ assets, categories: assetStore.getCategories() });
+});
+
+app.get('/api/assets/imported/:id', async (req: Request, res: Response) => {
+  const asset = await assetStore.getAssetAsync(req.params.id);
   if (!asset) return res.status(404).json({ error: `Imported asset not found: "${req.params.id}"` });
   res.json({ asset });
 });
 
-app.post('/api/assets/import', (req: Request, res: Response) => {
+app.post('/api/assets/import', async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
-    const role = body.role;
-    if (role !== 'character' && role !== 'environment' && role !== 'prop') {
-      return res.status(400).json({ error: 'Invalid role: must be "character", "environment", or "prop".' });
+    const rawRole = typeof body.role === 'string' ? body.role.trim() : '';
+    if (!rawRole) {
+      return res.status(400).json({
+        error: 'Category/role is required (e.g. "character", "environment", "vehicle", "prop", or a custom category).',
+      });
     }
-    const asset = assetStore.importHtmlAsset({
+    const asset = await assetStore.importHtmlAssetAsync({
       html: body.html,
       jsCode: body.jsCode,
       htmlBase64: body.htmlBase64,
       id: body.id,
       name: body.name,
-      role,
+      role: rawRole,
       sourceFilename: body.sourceFilename,
     });
-    res.status(201).json({ asset });
+    res.status(201).json({
+      asset,
+      categories: assetStore.getCategories(),
+      categoryCreated: Boolean(asset.categoryCreated),
+    });
   } catch (err: any) {
     res.status(400).json({ error: err?.message || 'HTML asset import failed' });
   }
 });
 
-app.delete('/api/assets/imported/:id', (req: Request, res: Response) => {
-  const ok = assetStore.deleteAsset(req.params.id);
+app.delete('/api/assets/imported/:id', async (req: Request, res: Response) => {
+  const ok = await assetStore.deleteAssetAsync(req.params.id);
   res.json({ success: ok });
 });
 
 // Scene Export endpoint (HTML standalone, Three.js JS source, JSON)
-app.get('/api/scenes/:id/export', (req: Request, res: Response) => {
-  const scene = sceneStore.getScene(req.params.id);
+app.get('/api/scenes/:id/export', async (req: Request, res: Response) => {
+  const scene = await sceneStore.getSceneAsync(req.params.id);
   if (!scene) return res.status(404).send('Scene not found');
 
-  const resolvedAssets = sceneStore.resolveSceneAssets(scene);
+  const resolvedAssets = await sceneStore.resolveSceneAssetsAsync(scene);
   if (resolvedAssets.missing.length > 0) {
     return res.status(400).json({ error: `Cannot export scene: ${resolvedAssets.missing.join('; ')}` });
   }
@@ -642,6 +710,17 @@ app.get('/api/scenes/:id/export', (req: Request, res: Response) => {
   };
 
   const inlineAssetRunnerJs = `
+if (typeof DataView !== 'undefined' && typeof DataView.prototype.getFloat16 !== 'function') {
+  DataView.prototype.getFloat16 = function(byteOffset, littleEndian) {
+    const bits = this.getUint16(byteOffset, littleEndian);
+    const sign = (bits & 0x8000) ? -1 : 1;
+    const exp = (bits & 0x7c00) >> 10;
+    const frac = bits & 0x03ff;
+    if (exp === 0) return sign * Math.pow(2, -14) * (frac / 1024);
+    if (exp === 0x1f) return frac ? NaN : sign * Infinity;
+    return sign * Math.pow(2, exp - 15) * (1 + frac / 1024);
+  };
+}
 function runImportedAssetInScene(THREE, hostRenderer, mod) {
   const clockState = { delta: 0.016, elapsed: 0 };
   const mixers = [];
@@ -652,9 +731,11 @@ function runImportedAssetInScene(THREE, hostRenderer, mod) {
     constructor() { super(); this.isScene = true; this.background = null; this.fog = null; if (!primaryScene) primaryScene = this; }
   }
   class VRenderer {
-    constructor() { this.domElement = document.createElement('canvas'); this.shadowMap = { enabled: true }; this.capabilities = hostRenderer.capabilities; }
+    constructor() { this.domElement = document.createElement('canvas'); this.shadowMap = { enabled: true }; this.capabilities = hostRenderer.capabilities; this.localClippingEnabled = false; this.outputEncoding = 3001; }
     setSize() {} setPixelRatio() {} setClearColor() {} render() {} dispose() {}
+    setAnimationLoop(cb) { if (typeof cb === 'function') rafs.push(cb); }
   }
+  class VPMREM { fromScene() { return { texture: null, dispose() {} }; } dispose() {} }
   class VClock {
     getDelta() { return clockState.delta; }
     getElapsedTime() { return clockState.elapsed; }
@@ -670,6 +751,9 @@ function runImportedAssetInScene(THREE, hostRenderer, mod) {
     get(t, p, r) {
       if (p === 'Scene') return VScene;
       if (p === 'WebGLRenderer') return VRenderer;
+      if (p === 'PMREMGenerator') return VPMREM;
+      if (p === 'sRGBEncoding') return 3001;
+      if (p === 'LinearEncoding') return 3000;
       if (p === 'Clock') return VClock;
       if (p === 'PerspectiveCamera') return VCamera;
       if (p === 'AnimationMixer') return VMixer;
@@ -677,7 +761,13 @@ function runImportedAssetInScene(THREE, hostRenderer, mod) {
       return Reflect.get(t, p, r);
     }
   });
-  const noopEl = () => { const d = document.createElement('div'); d.style = {}; return d; };
+  const noopEl = () => {
+    const d = document.createElement('div');
+    d.options = [];
+    d.add = () => {};
+    d.setPointerCapture = () => {};
+    return d;
+  };
   const vDoc = {
     body: noopEl(), head: noopEl(), documentElement: noopEl(),
     createElement: (tag) => tag.toLowerCase() === 'canvas' ? document.createElement('canvas') : noopEl(),
@@ -686,12 +776,12 @@ function runImportedAssetInScene(THREE, hostRenderer, mod) {
   };
   let allowRaf = true;
   const vRaf = (cb) => { if (allowRaf && typeof cb === 'function') rafs.push(cb); return rafs.length; };
-  const vWin = { innerWidth: window.innerWidth, innerHeight: window.innerHeight, addEventListener: () => {}, requestAnimationFrame: vRaf, THREE: VTHREE };
-  const runner = new Function('THREE', 'document', 'window', 'requestAnimationFrame', 'setInterval', 'setTimeout',
+  const vWin = { innerWidth: window.innerWidth, innerHeight: window.innerHeight, devicePixelRatio: window.devicePixelRatio || 1, addEventListener: () => {}, removeEventListener: () => {}, requestAnimationFrame: vRaf, THREE: VTHREE };
+  const runner = new Function('THREE', 'document', 'window', 'devicePixelRatio', 'innerWidth', 'innerHeight', 'addEventListener', 'requestAnimationFrame', 'setInterval', 'setTimeout',
     mod.scriptModuleCode + '; return (typeof ' + mod.factoryName + ' === "function") ? ' + mod.factoryName + '(THREE, {}) : null;'
   );
   let res = null;
-  try { res = runner(VTHREE, vDoc, vWin, vRaf, () => 0, () => 0); } finally { allowRaf = false; }
+  try { res = runner(VTHREE, vDoc, vWin, window.devicePixelRatio || 1, window.innerWidth, window.innerHeight, () => {}, vRaf, () => 0, () => 0); } finally { allowRaf = false; }
   const root = (res && res.isObject3D) ? res : (res && res.root ? res.root : primaryScene);
   if (!root) return null;
   if (Array.isArray(res && res.clips)) clips.push(...res.clips);
@@ -1040,6 +1130,11 @@ export function createThreeScene(container) {
 
 // Configure Vite integration for Full-Stack development / production
 async function startServer() {
+  await Promise.all([
+    assetStore.ensureInitialized(),
+    sceneStore.ensureInitialized(),
+  ]).catch((err) => console.warn('Store initialization warning:', err));
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

@@ -12,18 +12,112 @@ import type {
   MCPAppPreviewResource,
   SceneControlState,
   ImportedAsset,
+  CharacterPlacement,
+  ObjectSpec,
 } from '../types/scene.ts';
 import { DEFAULT_SCENES } from './defaultScenes.ts';
 import { assetStore } from './assetStore.ts';
+import { postgresAssetStore, isDatabaseConfigured } from './postgresAssetStore.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.nch-data');
 const SCENES_FILE = path.join(DATA_DIR, 'scenes.json');
+
+export interface ResolvedSupportingCharacter {
+  asset: ImportedAsset;
+  label?: string;
+  isNpc?: boolean;
+  outfitVariant?: number;
+  placement?: CharacterPlacement;
+  animationClip?: string;
+  shirtColor?: string;
+  pantsColor?: string;
+  hairColor?: string;
+}
+
+export interface ResolvedSceneAssets {
+  character?: ImportedAsset;
+  environment?: ImportedAsset;
+  supportingCharacters: ResolvedSupportingCharacter[];
+  vehicles: ImportedAsset[];
+  missing: string[];
+}
+
+function buildMatchingAutoVehicles(spec: Partial<SceneSpec>): ObjectSpec[] {
+  const envStr = `${spec.environment || ''} ${spec.environmentAsset || ''} ${spec.title || ''} ${spec.description || ''}`.toLowerCase();
+  const isCyberNight = /cyber|neon|night|noir|city|street|sci|futur/.test(envStr);
+  const isSpace = spec.environment === 'space';
+  if (isSpace) return [];
+
+  if (isCyberNight) {
+    return [
+      {
+        id: 'auto-vehicle-1',
+        name: 'Neon Cruiser Sedan',
+        type: 'group',
+        geometry: { shape: 'car', args: [4.3, 1.35, 1.9] },
+        material: {
+          color: '#0f172a',
+          roughness: 0.25,
+          metalness: 0.85,
+          emissive: '#06b6d4',
+          emissiveIntensity: 1.4,
+        },
+        position: [5.4, 0, 11.8],
+        rotation: [0, -0.55, 0],
+        scale: [1, 1, 1],
+        castShadow: true,
+        receiveShadow: true,
+      },
+      {
+        id: 'auto-vehicle-2',
+        name: 'City Interceptor Coupe',
+        type: 'group',
+        geometry: { shape: 'car', args: [4.1, 1.3, 1.85] },
+        material: {
+          color: '#312e81',
+          roughness: 0.3,
+          metalness: 0.8,
+          emissive: '#ec4899',
+          emissiveIntensity: 1.2,
+        },
+        position: [-6.4, 0, 14.2],
+        rotation: [0, 0.35, 0],
+        scale: [1, 1, 1],
+        castShadow: true,
+        receiveShadow: true,
+      },
+    ];
+  }
+
+  return [
+    {
+      id: 'auto-vehicle-1',
+      name: 'Estate Touring Sedan',
+      type: 'group',
+      geometry: { shape: 'car', args: [4.2, 1.45, 1.9] },
+      material: {
+        color: '#b91c1c',
+        roughness: 0.32,
+        metalness: 0.65,
+        emissive: '#fef3c7',
+        emissiveIntensity: 0.8,
+      },
+      position: [5.6, 0, 12.2],
+      rotation: [0, -0.45, 0],
+      scale: [1, 1, 1],
+      castShadow: true,
+      receiveShadow: true,
+    },
+  ];
+}
 
 class SceneStore {
   private scenes: Map<string, SceneSpec> = new Map();
   private renderJobs: Map<string, RenderJob> = new Map();
   private controlStates: Map<string, SceneControlState> = new Map();
   private videoBlobs: Map<string, { buffer: Buffer; mimeType: string; filename: string }> = new Map();
+  private dbLoaded = false;
+  private dbInitPromise: Promise<void> | null = null;
   public readonly events = new EventEmitter();
 
   constructor() {
@@ -34,6 +128,30 @@ class SceneStore {
     }
     // Load any persisted custom scenes from disk
     this.loadFromDisk();
+    void this.ensureInitialized();
+  }
+
+  public ensureInitialized(): Promise<void> {
+    if (this.dbLoaded) return Promise.resolve();
+    if (!this.dbInitPromise) {
+      this.dbInitPromise = (async () => {
+        try {
+          if (isDatabaseConfigured()) {
+            const dbScenes = await postgresAssetStore.getAllScenes();
+            for (const s of dbScenes) {
+              if (s && s.id) {
+                this.scenes.set(s.id, s);
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('SceneStore PostgreSQL load warning:', err);
+        } finally {
+          this.dbLoaded = true;
+        }
+      })();
+    }
+    return this.dbInitPromise;
   }
 
   private loadFromDisk() {
@@ -66,8 +184,18 @@ class SceneStore {
     }
   }
 
+  public async getAllScenesAsync(): Promise<SceneSpec[]> {
+    await this.ensureInitialized();
+    return Array.from(this.scenes.values());
+  }
+
   public getAllScenes(): SceneSpec[] {
     return Array.from(this.scenes.values());
+  }
+
+  public async getSceneAsync(id: string): Promise<SceneSpec | undefined> {
+    await this.ensureInitialized();
+    return this.scenes.get(id);
   }
 
   public getScene(id: string): SceneSpec | undefined {
@@ -87,7 +215,106 @@ class SceneStore {
         : `scene-${slug}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
 
-    const hasImportedAssets = Boolean(spec.characterAsset || spec.environmentAsset);
+    const hasImportedAssets = Boolean(
+      spec.characterAsset ||
+        spec.environmentAsset ||
+        (spec.supportingCharacters && spec.supportingCharacters.length > 0) ||
+        (spec.vehicleAssets && spec.vehicleAssets.length > 0)
+    );
+
+    const supportingCharacters = Array.isArray(spec.supportingCharacters)
+      ? [...spec.supportingCharacters]
+      : [];
+
+    // Automatic NPC cloning with varied outfits from available character assets
+    const autoNpcCount = Math.max(0, Math.min(8, Number(spec.autoNpcs) || 0));
+    if (autoNpcCount > 0) {
+      const allChars = assetStore
+        .getAllAssets(false)
+        .filter((a) => String(a.role).toLowerCase() === 'character');
+      const otherChars = allChars.filter((a) => a.id !== spec.characterAsset);
+      const sourcePool =
+        otherChars.length > 0
+          ? otherChars
+          : spec.characterAsset
+            ? allChars.filter((a) => a.id === spec.characterAsset)
+            : allChars;
+
+      if (sourcePool.length > 0) {
+        const envAsset = spec.environmentAsset ? assetStore.getAsset(spec.environmentAsset) : undefined;
+        const baseSpawn = spec.characterPlacement?.position ||
+          envAsset?.placementHints?.suggestedSpawnPosition || [0, 0, 5.5];
+        const floorY = envAsset?.placementHints?.suggestedFloorY ?? 0;
+
+        for (let i = 0; i < autoNpcCount; i++) {
+          const srcChar = sourcePool[i % sourcePool.length];
+          const angle = ((i + 1) * Math.PI) / Math.max(2, autoNpcCount + 0.5);
+          const radius = 2.1 + (i % 3) * 0.9;
+          const nx = Number((baseSpawn[0] + Math.cos(angle) * radius).toFixed(2));
+          const nz = Number((baseSpawn[2] + Math.sin(angle) * radius).toFixed(2));
+          supportingCharacters.push({
+            assetId: srcChar.id,
+            label: `NPC ${i + 1} (${srcChar.name})`,
+            isNpc: true,
+            outfitVariant: i + 1,
+            placement: {
+              position: [nx, floorY, nz],
+              rotationY: Number((angle + Math.PI * 0.75).toFixed(2)),
+              scale: Number((0.94 + (i % 3) * 0.04).toFixed(2)),
+              alignToFloor: true,
+            },
+          });
+        }
+      }
+    }
+
+    // Automatic matching vehicles (imported vehicle assets + stylized procedural cars)
+    const baseObjects =
+      spec.objects && spec.objects.length > 0
+        ? [...spec.objects]
+        : hasImportedAssets
+          ? []
+          : [
+              {
+                id: 'ground',
+                name: 'Ground Plane',
+                type: 'mesh' as const,
+                geometry: { shape: 'plane' as const, args: [10, 10] },
+                material: { color: '#1e293b', roughness: 0.6 },
+                position: [0, 0, 0] as [number, number, number],
+                rotation: [-Math.PI / 2, 0, 0] as [number, number, number],
+                scale: [1, 1, 1] as [number, number, number],
+                receiveShadow: true,
+              },
+              {
+                id: 'hero-subject',
+                name: 'Hero Subject',
+                type: 'mesh' as const,
+                geometry: { shape: 'box' as const, args: [1.2, 1.2, 1.2] },
+                material: { color: '#38bdf8', roughness: 0.3, metalness: 0.6 },
+                position: [0, 0.6, 0] as [number, number, number],
+                rotation: [0, 0.4, 0] as [number, number, number],
+                scale: [1, 1, 1] as [number, number, number],
+                castShadow: true,
+              },
+            ];
+
+    let vehicleAssets = Array.isArray(spec.vehicleAssets) ? [...spec.vehicleAssets] : [];
+    if (spec.autoVehicles) {
+      if (vehicleAssets.length === 0) {
+        const registeredVehicles = assetStore
+          .getAllAssets(false)
+          .filter((a) => String(a.role).toLowerCase() === 'vehicle')
+          .map((a) => a.id);
+        if (registeredVehicles.length > 0) {
+          vehicleAssets = registeredVehicles.slice(0, 2);
+        }
+      }
+      const alreadyHasCar = baseObjects.some((o) => o.geometry?.shape === 'car');
+      if (vehicleAssets.length === 0 && !alreadyHasCar) {
+        baseObjects.push(...buildMatchingAutoVehicles(spec));
+      }
+    }
 
     const fullScene: SceneSpec = {
       id,
@@ -99,6 +326,10 @@ class SceneStore {
       characterAsset: spec.characterAsset,
       environmentAsset: spec.environmentAsset,
       characterPlacement: spec.characterPlacement,
+      supportingCharacters: supportingCharacters.length > 0 ? supportingCharacters : undefined,
+      autoNpcs: autoNpcCount > 0 ? autoNpcCount : undefined,
+      autoVehicles: Boolean(spec.autoVehicles) || undefined,
+      vehicleAssets: vehicleAssets.length > 0 ? vehicleAssets : undefined,
       animationClip: spec.animationClip,
       background: spec.background || { color: '#0f172a' },
       camera: spec.camera || {
@@ -145,35 +376,7 @@ class SceneStore {
                   intensity: 1.0,
                 },
               ],
-      objects:
-        spec.objects && spec.objects.length > 0
-          ? spec.objects
-          : hasImportedAssets
-            ? []
-            : [
-                {
-                  id: 'ground',
-                  name: 'Ground Plane',
-                  type: 'mesh',
-                  geometry: { shape: 'plane', args: [10, 10] },
-                  material: { color: '#1e293b', roughness: 0.6 },
-                  position: [0, 0, 0],
-                  rotation: [-Math.PI / 2, 0, 0],
-                  scale: [1, 1, 1],
-                  receiveShadow: true,
-                },
-                {
-                  id: 'hero-subject',
-                  name: 'Hero Subject',
-                  type: 'mesh',
-                  geometry: { shape: 'box', args: [1.2, 1.2, 1.2] },
-                  material: { color: '#38bdf8', roughness: 0.3, metalness: 0.6 },
-                  position: [0, 0.6, 0],
-                  rotation: [0, 0.4, 0],
-                  scale: [1, 1, 1],
-                  castShadow: true,
-                },
-              ],
+      objects: baseObjects,
       animations: spec.animations || [],
       audio: spec.audio,
       customJsCode: spec.customJsCode,
@@ -183,17 +386,18 @@ class SceneStore {
 
     this.scenes.set(id, fullScene);
     this.saveToDisk();
+    if (isDatabaseConfigured()) {
+      void postgresAssetStore.saveScene(fullScene);
+    }
     return fullScene;
   }
 
-  public resolveSceneAssets(scene: SceneSpec): {
-    character?: ImportedAsset;
-    environment?: ImportedAsset;
-    missing: string[];
-  } {
+  public resolveSceneAssets(scene: SceneSpec): ResolvedSceneAssets {
     const missing: string[] = [];
     let character: ImportedAsset | undefined;
     let environment: ImportedAsset | undefined;
+    const supportingCharacters: ResolvedSupportingCharacter[] = [];
+    const vehicles: ImportedAsset[] = [];
 
     if (scene.characterAsset) {
       character = assetStore.getAsset(scene.characterAsset);
@@ -207,7 +411,83 @@ class SceneStore {
         missing.push(`environmentAsset "${scene.environmentAsset}" is not registered`);
       }
     }
-    return { character, environment, missing };
+    for (const sup of scene.supportingCharacters || []) {
+      const supAsset = assetStore.getAsset(sup.assetId);
+      if (!supAsset) {
+        missing.push(`supportingCharacter "${sup.assetId}" is not registered`);
+      } else {
+        supportingCharacters.push({
+          asset: supAsset,
+          label: sup.label,
+          isNpc: sup.isNpc,
+          outfitVariant: sup.outfitVariant,
+          placement: sup.placement,
+          animationClip: sup.animationClip,
+          shirtColor: sup.shirtColor,
+          pantsColor: sup.pantsColor,
+          hairColor: sup.hairColor,
+        });
+      }
+    }
+    for (const vid of scene.vehicleAssets || []) {
+      const vAsset = assetStore.getAsset(vid);
+      if (!vAsset) {
+        missing.push(`vehicleAsset "${vid}" is not registered`);
+      } else {
+        vehicles.push(vAsset);
+      }
+    }
+
+    return { character, environment, supportingCharacters, vehicles, missing };
+  }
+
+  public async resolveSceneAssetsAsync(scene: SceneSpec): Promise<ResolvedSceneAssets> {
+    const missing: string[] = [];
+    let character: ImportedAsset | undefined;
+    let environment: ImportedAsset | undefined;
+    const supportingCharacters: ResolvedSupportingCharacter[] = [];
+    const vehicles: ImportedAsset[] = [];
+
+    if (scene.characterAsset) {
+      character = await assetStore.getAssetAsync(scene.characterAsset);
+      if (!character) {
+        missing.push(`characterAsset "${scene.characterAsset}" is not registered`);
+      }
+    }
+    if (scene.environmentAsset) {
+      environment = await assetStore.getAssetAsync(scene.environmentAsset);
+      if (!environment) {
+        missing.push(`environmentAsset "${scene.environmentAsset}" is not registered`);
+      }
+    }
+    for (const sup of scene.supportingCharacters || []) {
+      const supAsset = await assetStore.getAssetAsync(sup.assetId);
+      if (!supAsset) {
+        missing.push(`supportingCharacter "${sup.assetId}" is not registered`);
+      } else {
+        supportingCharacters.push({
+          asset: supAsset,
+          label: sup.label,
+          isNpc: sup.isNpc,
+          outfitVariant: sup.outfitVariant,
+          placement: sup.placement,
+          animationClip: sup.animationClip,
+          shirtColor: sup.shirtColor,
+          pantsColor: sup.pantsColor,
+          hairColor: sup.hairColor,
+        });
+      }
+    }
+    for (const vid of scene.vehicleAssets || []) {
+      const vAsset = await assetStore.getAssetAsync(vid);
+      if (!vAsset) {
+        missing.push(`vehicleAsset "${vid}" is not registered`);
+      } else {
+        vehicles.push(vAsset);
+      }
+    }
+
+    return { character, environment, supportingCharacters, vehicles, missing };
   }
 
   public updateScene(id: string, updates: Partial<SceneSpec>): SceneSpec | undefined {
@@ -223,12 +503,20 @@ class SceneStore {
 
     this.scenes.set(id, updated);
     this.saveToDisk();
+    if (isDatabaseConfigured()) {
+      void postgresAssetStore.saveScene(updated);
+    }
     return updated;
   }
 
   public deleteScene(id: string): boolean {
     const ok = this.scenes.delete(id);
-    if (ok) this.saveToDisk();
+    if (ok) {
+      this.saveToDisk();
+      if (isDatabaseConfigured()) {
+        void postgresAssetStore.deleteScene(id);
+      }
+    }
     return ok;
   }
 

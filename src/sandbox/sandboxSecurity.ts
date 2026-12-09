@@ -130,6 +130,38 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
         }
       : undefined;
 
+  const supportingCharacters = Array.isArray(input.supportingCharacters)
+    ? input.supportingCharacters
+        .filter((s: any) => s && typeof s.assetId === 'string' && s.assetId.trim())
+        .slice(0, 12)
+        .map((s: any, idx: number) => ({
+          assetId: String(s.assetId).trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+          label: typeof s.label === 'string' ? s.label.replace(/[<>]/g, '').slice(0, 64) : undefined,
+          animationClip:
+            typeof s.animationClip === 'string' ? s.animationClip.replace(/[<>]/g, '').slice(0, 120) : undefined,
+          isNpc: Boolean(s.isNpc),
+          outfitVariant: typeof s.outfitVariant === 'number' ? s.outfitVariant : idx,
+          shirtColor: typeof s.shirtColor === 'string' ? s.shirtColor.slice(0, 24) : undefined,
+          pantsColor: typeof s.pantsColor === 'string' ? s.pantsColor.slice(0, 24) : undefined,
+          hairColor: typeof s.hairColor === 'string' ? s.hairColor.slice(0, 24) : undefined,
+          placement: s.placement && typeof s.placement === 'object' ? s.placement : undefined,
+        }))
+    : undefined;
+
+  const autoNpcs =
+    typeof input.autoNpcs === 'number' && Number.isFinite(input.autoNpcs)
+      ? Math.max(0, Math.min(8, Math.round(input.autoNpcs)))
+      : undefined;
+
+  const autoVehicles = typeof input.autoVehicles === 'boolean' ? input.autoVehicles : undefined;
+
+  const vehicleAssets = Array.isArray(input.vehicleAssets)
+    ? input.vehicleAssets
+        .filter((v: any) => typeof v === 'string' && v.trim())
+        .slice(0, 6)
+        .map((v: string) => v.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64))
+    : undefined;
+
   const sanitizedSpec: SceneSpec = {
     id: input.id || `scene-${Date.now().toString(36)}`,
     title,
@@ -142,6 +174,10 @@ export function validateAndSanitizeSceneSpec(input: any): ValidationResult {
     characterAsset,
     environmentAsset,
     characterPlacement,
+    supportingCharacters,
+    autoNpcs,
+    autoVehicles,
+    vehicleAssets,
     animationClip,
     background: {
       color: bgColor,

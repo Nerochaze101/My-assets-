@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import type { ImportedAsset, SceneSpec } from '../types/scene.ts';
 import { createObjectFromSpec } from '../engine/proceduralModels.ts';
-import { composeSceneAssets, type ComposedSceneResult } from '../engine/htmlAssetRuntime.ts';
+import { composeSceneAssets, composeSceneAssetsAsync, type ComposedSceneResult, type SupportingCharacterModuleInput, type VehicleModuleInput } from '../engine/htmlAssetRuntime.ts';
 
 interface ClipVertex {
   x: number;
@@ -131,7 +131,13 @@ export class ThreeSoftwareSceneRenderer {
     spec: SceneSpec,
     width: number,
     height: number,
-    resolvedAssets?: { character?: ImportedAsset; environment?: ImportedAsset }
+    resolvedAssets?: {
+      character?: ImportedAsset;
+      environment?: ImportedAsset;
+      supportingCharacters?: SupportingCharacterModuleInput[];
+      vehicles?: VehicleModuleInput[];
+    },
+    skipSyncCompose = false
   ) {
     this.spec = spec;
     this.width = width;
@@ -190,39 +196,87 @@ export class ThreeSoftwareSceneRenderer {
       this.objectsMap.set(objSpec.id, obj);
     }
 
-    // Compose imported character/environment Three.js modules
-    if (spec.characterAsset || spec.environmentAsset) {
+    // Compose imported character/environment Three.js modules synchronously if requested
+    if (
+      !skipSyncCompose &&
+      (spec.characterAsset || spec.environmentAsset || resolvedAssets?.supportingCharacters?.length || resolvedAssets?.vehicles?.length)
+    ) {
       const charAsset = resolvedAssets?.character;
       const envAsset = resolvedAssets?.environment;
-      this.composedAssets = composeSceneAssets(THREE, {
+      this.applyComposedAssets(
+        composeSceneAssets(THREE, {
+          characterModule: charAsset
+            ? { scriptModuleCode: charAsset.scriptModuleCode, factoryName: charAsset.factoryName }
+            : undefined,
+          environmentModule: envAsset
+            ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
+            : undefined,
+          supportingCharacterModules: resolvedAssets?.supportingCharacters,
+          vehicleModules: resolvedAssets?.vehicles,
+          characterPlacement: spec.characterPlacement,
+          animationClip: spec.animationClip,
+        })
+      );
+    }
+  }
+
+  public static async create(
+    spec: SceneSpec,
+    width: number,
+    height: number,
+    resolvedAssets?: {
+      character?: ImportedAsset;
+      environment?: ImportedAsset;
+      supportingCharacters?: SupportingCharacterModuleInput[];
+      vehicles?: VehicleModuleInput[];
+    }
+  ): Promise<ThreeSoftwareSceneRenderer> {
+    const renderer = new ThreeSoftwareSceneRenderer(spec, width, height, resolvedAssets, true);
+    if (
+      spec.characterAsset ||
+      spec.environmentAsset ||
+      resolvedAssets?.supportingCharacters?.length ||
+      resolvedAssets?.vehicles?.length
+    ) {
+      const charAsset = resolvedAssets?.character;
+      const envAsset = resolvedAssets?.environment;
+      const composed = await composeSceneAssetsAsync(THREE, {
         characterModule: charAsset
           ? { scriptModuleCode: charAsset.scriptModuleCode, factoryName: charAsset.factoryName }
           : undefined,
         environmentModule: envAsset
           ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
           : undefined,
+        supportingCharacterModules: resolvedAssets?.supportingCharacters,
+        vehicleModules: resolvedAssets?.vehicles,
         characterPlacement: spec.characterPlacement,
         animationClip: spec.animationClip,
       });
-      this.scene.add(this.composedAssets.rootGroup);
-      if (this.composedAssets.environmentRoot) {
-        this.objectsMap.set('imported_environment', this.composedAssets.environmentRoot);
-      }
-      if (this.composedAssets.characterRoot) {
-        this.objectsMap.set('imported_character', this.composedAssets.characterRoot);
-      }
-      if (this.composedAssets.environmentMeta.background) {
-        this.scene.background = this.composedAssets.environmentMeta.background;
-      }
-      if (this.composedAssets.environmentMeta.fog) {
-        this.scene.fog = this.composedAssets.environmentMeta.fog;
-      }
-      if (this.composedAssets.characterRoot && (!spec.camera?.shots || spec.camera.shots.length === 0)) {
-        const center = new THREE.Vector3();
-        new THREE.Box3().setFromObject(this.composedAssets.characterRoot).getCenter(center);
-        if (Number.isFinite(center.y)) {
-          this.cameraLookAt.copy(center);
-        }
+      renderer.applyComposedAssets(composed);
+    }
+    return renderer;
+  }
+
+  private applyComposedAssets(composed: ComposedSceneResult) {
+    this.composedAssets = composed;
+    this.scene.add(composed.rootGroup);
+    if (composed.environmentRoot) {
+      this.objectsMap.set('imported_environment', composed.environmentRoot);
+    }
+    if (composed.characterRoot) {
+      this.objectsMap.set('imported_character', composed.characterRoot);
+    }
+    if (composed.environmentMeta.background) {
+      this.scene.background = composed.environmentMeta.background;
+    }
+    if (composed.environmentMeta.fog) {
+      this.scene.fog = composed.environmentMeta.fog;
+    }
+    if (composed.characterRoot && (!this.spec.camera?.shots || this.spec.camera.shots.length === 0)) {
+      const center = new THREE.Vector3();
+      new THREE.Box3().setFromObject(composed.characterRoot).getCenter(center);
+      if (Number.isFinite(center.y)) {
+        this.cameraLookAt.copy(center);
       }
     }
   }

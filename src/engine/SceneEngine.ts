@@ -10,11 +10,13 @@ import type { SceneSpec, ImportedAsset } from '../types/scene';
 import { createObjectFromSpec } from './proceduralModels';
 import { audioSynthesizer } from './audioSynthesizer';
 import { validateAndSanitizeSceneSpec, executeSandboxedScript } from '../sandbox/sandboxSecurity';
-import { composeSceneAssets, type ComposedSceneResult } from './htmlAssetRuntime';
+import { composeSceneAssetsAsync, type ComposedSceneResult } from './htmlAssetRuntime';
 
 export interface ImportedAssetsBundle {
   character?: ImportedAsset | null;
   environment?: ImportedAsset | null;
+  supportingCharacters?: Array<{ asset: ImportedAsset; isNpc?: boolean; outfitVariant?: number; placement?: any; animationClip?: string }>;
+  vehicles?: ImportedAsset[];
 }
 
 export interface SceneEngineStats {
@@ -58,6 +60,7 @@ export class SceneEngine {
   // Callbacks
   private onStatsUpdate?: (stats: SceneEngineStats) => void;
   private isDisposed: boolean = false;
+  private composeGeneration: number = 0;
 
   // Software GL detection
   private isSoftwareGl: boolean;
@@ -157,6 +160,7 @@ export class SceneEngine {
     this.currentTime = 0;
     this.audioTriggered = false;
     this.activeShotIndex = -1;
+    this.composeGeneration += 1;
 
     if (this.composedAssets) {
       this.composedAssets.dispose();
@@ -244,8 +248,8 @@ export class SceneEngine {
       this.objectsMap.set(objSpec.id, obj);
     }
 
-    // Compose real imported HTML character / environment assets if referenced
-    if (spec.characterAsset || spec.environmentAsset) {
+    // Compose real imported HTML character / environment / supporting / vehicle assets asynchronously
+    if (spec.characterAsset || spec.environmentAsset || this.importedAssets?.supportingCharacters?.length || this.importedAssets?.vehicles?.length) {
       const charAsset = spec.characterAsset ? this.importedAssets?.character : undefined;
       const envAsset = spec.environmentAsset ? this.importedAssets?.environment : undefined;
 
@@ -256,46 +260,73 @@ export class SceneEngine {
         throw new Error(`Missing required environmentAsset "${spec.environmentAsset}". Placeholder fallback is disabled.`);
       }
 
-      const composed = composeSceneAssets(THREE, {
+      const gen = ++this.composeGeneration;
+      const supModules = (this.importedAssets?.supportingCharacters || []).map((sc, idx) => ({
+        id: sc.asset.id,
+        scriptModuleCode: sc.asset.scriptModuleCode,
+        factoryName: sc.asset.factoryName,
+        isNpc: sc.isNpc,
+        outfitVariant: sc.outfitVariant ?? idx,
+        placement: sc.placement,
+        animationClip: sc.animationClip,
+      }));
+      const vehModules = (this.importedAssets?.vehicles || []).map((v, idx) => ({
+        id: v.id,
+        scriptModuleCode: v.scriptModuleCode,
+        factoryName: v.factoryName,
+        position: [idx === 0 ? 5.2 : -5.5 - idx * 2, 0, 12.5] as [number, number, number],
+      }));
+
+      void composeSceneAssetsAsync(THREE, {
         characterModule: charAsset
           ? { scriptModuleCode: charAsset.scriptModuleCode, factoryName: charAsset.factoryName }
           : undefined,
         environmentModule: envAsset
           ? { scriptModuleCode: envAsset.scriptModuleCode, factoryName: envAsset.factoryName }
           : undefined,
+        supportingCharacterModules: supModules,
+        vehicleModules: vehModules,
         characterPlacement: spec.characterPlacement,
         animationClip: spec.animationClip,
         hostRenderer: this.renderer,
-      });
+      })
+        .then((composed) => {
+          if (this.isDisposed || gen !== this.composeGeneration) {
+            composed.dispose();
+            return;
+          }
+          this.composedAssets = composed;
+          this.scene.add(composed.rootGroup);
 
-      this.composedAssets = composed;
-      this.scene.add(composed.rootGroup);
-
-      if (composed.environmentRoot) {
-        this.objectsMap.set('imported_environment', composed.environmentRoot);
-      }
-      if (composed.characterRoot) {
-        this.objectsMap.set('imported_character', composed.characterRoot);
-      }
-
-      if (composed.environmentMeta.background) {
-        this.scene.background = composed.environmentMeta.background;
-      }
-      if (composed.environmentMeta.fog) {
-        this.scene.fog = composed.environmentMeta.fog;
-      }
+          if (composed.environmentRoot) {
+            this.objectsMap.set('imported_environment', composed.environmentRoot);
+          }
+          if (composed.characterRoot) {
+            this.objectsMap.set('imported_character', composed.characterRoot);
+            if (!spec.camera.shots || spec.camera.shots.length === 0) {
+              const charCenter = new THREE.Vector3();
+              new THREE.Box3().setFromObject(composed.characterRoot).getCenter(charCenter);
+              if (Number.isFinite(charCenter.y)) {
+                this.controls.target.copy(charCenter);
+                this.controls.update();
+              }
+            }
+          }
+          if (composed.environmentMeta.background) {
+            this.scene.background = composed.environmentMeta.background;
+          }
+          if (composed.environmentMeta.fog) {
+            this.scene.fog = composed.environmentMeta.fog;
+          }
+        })
+        .catch((err) => {
+          console.error('Failed composing imported Three.js HTML assets in viewport:', err);
+        });
     }
 
     // Default Camera
     this.camera.position.set(...spec.camera.position);
     this.controls.target.set(...spec.camera.target);
-    if (this.composedAssets?.characterRoot && (!spec.camera.shots || spec.camera.shots.length === 0)) {
-      const charCenter = new THREE.Vector3();
-      new THREE.Box3().setFromObject(this.composedAssets.characterRoot).getCenter(charCenter);
-      if (Number.isFinite(charCenter.y)) {
-        this.controls.target.copy(charCenter);
-      }
-    }
     this.controls.update();
 
     // Sandboxed Custom Procedural Script (if provided)

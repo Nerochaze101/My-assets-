@@ -76,7 +76,15 @@ export default function App() {
 
   // Hydrate imported assets when selecting a composed scene
   useEffect(() => {
-    if (!currentScene || (!currentScene.characterAsset && !currentScene.environmentAsset)) return;
+    if (
+      !currentScene ||
+      (!currentScene.characterAsset &&
+        !currentScene.environmentAsset &&
+        !currentScene.supportingCharacters?.length &&
+        !currentScene.vehicleAssets?.length)
+    ) {
+      return;
+    }
     if (importedAssetsMap[currentScene.id]) return;
 
     fetch(`/api/scenes/${encodeURIComponent(currentScene.id)}`)
@@ -90,7 +98,14 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, [currentScene?.id, currentScene?.characterAsset, currentScene?.environmentAsset, importedAssetsMap]);
+  }, [
+    currentScene?.id,
+    currentScene?.characterAsset,
+    currentScene?.environmentAsset,
+    currentScene?.supportingCharacters?.length,
+    currentScene?.vehicleAssets?.length,
+    importedAssetsMap,
+  ]);
 
   const handleUpdateScene = (updates: Partial<SceneSpec>) => {
     setScenes((prev) =>
@@ -203,12 +218,12 @@ export default function App() {
             onClick={() => setActiveTab('import')}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
               activeTab === 'import'
-                ? 'bg-cyan-500/20 text-cyan-300 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 shadow-sm'
+                : 'text-slate-200 hover:text-white bg-slate-800/60 hover:bg-slate-800'
             }`}
           >
-            <Upload className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Import HTML</span>
+            <Upload className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Upload Assets</span>
           </button>
 
           <button
@@ -289,13 +304,22 @@ export default function App() {
                   ))}
                 </div>
 
-                <button
-                  onClick={handleCreateNewScene}
-                  className="flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 text-xs rounded-lg transition-colors flex-shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>New Scene</span>
-                </button>
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  <button
+                    onClick={() => setActiveTab('import')}
+                    className="flex items-center gap-1 px-2.5 py-1 bg-cyan-600/20 hover:bg-cyan-600/35 text-cyan-300 border border-cyan-500/40 text-xs font-medium rounded-lg transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload Assets</span>
+                  </button>
+                  <button
+                    onClick={handleCreateNewScene}
+                    className="flex items-center gap-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 text-xs rounded-lg transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>New Scene</span>
+                  </button>
+                </div>
               </div>
 
               {/* Central Viewport */}

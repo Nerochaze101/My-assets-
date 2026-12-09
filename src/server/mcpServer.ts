@@ -102,6 +102,47 @@ export const MCP_TOOLS = [
           type: 'string',
           description: 'Optional AnimationClip name exported by characterAsset to play by default',
         },
+        supportingCharacters: {
+          type: 'array',
+          description: 'Additional selected characters or custom NPCs to compose alongside the main character',
+          items: {
+            type: 'object',
+            properties: {
+              assetId: { type: 'string', description: 'Registered character asset ID' },
+              label: { type: 'string' },
+              isNpc: { type: 'boolean' },
+              outfitVariant: { type: 'number' },
+              shirtColor: { type: 'string' },
+              pantsColor: { type: 'string' },
+              hairColor: { type: 'string' },
+              animationClip: { type: 'string' },
+              placement: {
+                type: 'object',
+                properties: {
+                  position: { type: 'array', items: { type: 'number' } },
+                  rotationY: { type: 'number' },
+                  scale: { type: 'number' },
+                  alignToFloor: { type: 'boolean' },
+                },
+              },
+            },
+            required: ['assetId'],
+          },
+        },
+        autoNpcs: {
+          type: 'number',
+          description: 'Number of automatic NPCs (0-8) cloned from available characters with distinct outfits, colors, and poses so they never look identical',
+        },
+        autoVehicles: {
+          type: 'boolean',
+          description: 'Automatically add cars/vehicles matching the environment style (e.g. cyberpunk neon cruisers or estate sedans)',
+          default: false,
+        },
+        vehicleAssets: {
+          type: 'array',
+          description: 'Optional list of registered vehicle asset IDs to include in the scene',
+          items: { type: 'string' },
+        },
         camera: {
           type: 'object',
           description: 'Camera settings and cinematic shots',
@@ -368,12 +409,12 @@ export const MCP_TOOLS = [
         },
         role: {
           type: 'string',
-          enum: ['character', 'environment', 'prop'],
-          description: 'Asset role for scene composition',
+          description:
+            'Asset category/role (e.g. "character", "environment", "vehicle", "prop", or any custom category — new categories are automatically created in the database)',
         },
         sourceFilename: {
           type: 'string',
-          description: 'Original HTML filename (e.g. "John(1).html")',
+          description: 'Original HTML filename (e.g. "John.html")',
         },
       },
       required: ['role'],
@@ -489,7 +530,7 @@ export async function executeTool(
       // Allow seamless one-step inline HTML/JS asset import directly on create_scene when ChatGPT passes uploaded files
       if (typeof specInput.characterHtml === 'string' && specInput.characterHtml.trim() && !specInput.characterAsset) {
         try {
-          const importedChar = assetStore.importHtmlAsset({
+          const importedChar = await assetStore.importHtmlAssetAsync({
             html: specInput.characterHtml,
             id: 'john-character',
             role: 'character',
@@ -510,7 +551,7 @@ export async function executeTool(
       }
       if (typeof specInput.environmentHtml === 'string' && specInput.environmentHtml.trim() && !specInput.environmentAsset) {
         try {
-          const importedEnv = assetStore.importHtmlAsset({
+          const importedEnv = await assetStore.importHtmlAssetAsync({
             html: specInput.environmentHtml,
             id: 'house-environment',
             role: 'environment',
@@ -532,19 +573,23 @@ export async function executeTool(
       delete specInput.characterHtml;
       delete specInput.environmentHtml;
 
-      const hasAssetRefs = Boolean(specInput.characterAsset || specInput.environmentAsset);
+      const hasAssetRefs = Boolean(
+        specInput.characterAsset ||
+          specInput.environmentAsset ||
+          (Array.isArray(specInput.supportingCharacters) && specInput.supportingCharacters.length > 0) ||
+          (Array.isArray(specInput.vehicleAssets) && specInput.vehicleAssets.length > 0)
+      );
 
-      // Verify explicit characterAsset / environmentAsset strictly before proceeding (zero silent fallbacks)
+      // Verify explicit characterAsset / environmentAsset / supportingCharacters / vehicleAssets strictly
       let resolvedCharacter = undefined;
       let resolvedEnvironment = undefined;
 
       if (specInput.characterAsset) {
         const charId = String(specInput.characterAsset).trim();
-        resolvedCharacter = assetStore.getAsset(charId);
+        resolvedCharacter = await assetStore.getAssetAsync(charId);
         if (!resolvedCharacter) {
-          const available = assetStore
-            .getAllAssets(false)
-            .filter((a) => a.role === 'character')
+          const available = (await assetStore.getAllAssetsAsync(false))
+            .filter((a) => String(a.role).toLowerCase() === 'character')
             .map((a) => a.id);
           return validateResult({
             isError: true,
@@ -560,11 +605,10 @@ export async function executeTool(
 
       if (specInput.environmentAsset) {
         const envId = String(specInput.environmentAsset).trim();
-        resolvedEnvironment = assetStore.getAsset(envId);
+        resolvedEnvironment = await assetStore.getAssetAsync(envId);
         if (!resolvedEnvironment) {
-          const available = assetStore
-            .getAllAssets(false)
-            .filter((a) => a.role === 'environment')
+          const available = (await assetStore.getAllAssetsAsync(false))
+            .filter((a) => String(a.role).toLowerCase() === 'environment')
             .map((a) => a.id);
           return validateResult({
             isError: true,
@@ -578,11 +622,52 @@ export async function executeTool(
         }
       }
 
+      if (Array.isArray(specInput.supportingCharacters)) {
+        for (const sup of specInput.supportingCharacters) {
+          const supId = String(sup?.assetId || '').trim();
+          if (!supId || !(await assetStore.getAssetAsync(supId))) {
+            return validateResult({
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `Supporting character asset "${supId}" is not registered. Call list_scene_assets first.`,
+                },
+              ],
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(specInput.vehicleAssets)) {
+        for (const vid of specInput.vehicleAssets) {
+          const vId = String(vid || '').trim();
+          if (!vId || !(await assetStore.getAssetAsync(vId))) {
+            return validateResult({
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `Vehicle asset "${vId}" is not registered. Call list_scene_assets first.`,
+                },
+              ],
+            });
+          }
+        }
+      }
+
+      // Warm asset cache for autoNpcs / autoVehicles when requested
+      if (Number(specInput.autoNpcs) > 0 || specInput.autoVehicles) {
+        await assetStore.getAllAssetsAsync(false);
+      }
+
       // Generate smart camera framing from imported environment/character bounds if no explicit camera provided
       if (hasAssetRefs && !specInput.camera) {
         const spawn = resolvedEnvironment?.placementHints?.suggestedSpawnPosition || [0, 0, 0];
         const envSize = resolvedEnvironment?.placementHints?.boundsSize || [8, 4, 8];
-        const dist = Math.max(4.5, Math.min(14, Math.max(envSize[0], envSize[2]) * 0.45));
+        const rawSpan = Math.max(envSize[0], envSize[2]);
+        const clampedSpan = rawSpan > 80 ? 18 : rawSpan;
+        const dist = Math.max(4.5, Math.min(10.5, clampedSpan * 0.5));
         specInput.camera = {
           fov: 45,
           position: [spawn[0] + dist * 0.85, spawn[1] + 2.6, spawn[2] + dist],
@@ -659,6 +744,10 @@ export async function executeTool(
         environment: scene.environment,
         characterAsset: scene.characterAsset || null,
         environmentAsset: scene.environmentAsset || null,
+        supportingCharactersCount: scene.supportingCharacters?.length || 0,
+        autoNpcs: scene.autoNpcs || 0,
+        autoVehicles: Boolean(scene.autoVehicles),
+        vehicleAssets: scene.vehicleAssets || [],
         availableAnimations: resolvedCharacter?.animations || [],
         importedAssetStats: {
           character: resolvedCharacter?.stats || null,
@@ -699,7 +788,7 @@ export async function executeTool(
 
     case 'preview_scene': {
       const sceneId = String(args.sceneId || '');
-      const scene = sceneStore.getScene(sceneId);
+      const scene = await sceneStore.getSceneAsync(sceneId);
       if (!scene) {
         return validateResult({
           isError: true,
@@ -712,7 +801,7 @@ export async function executeTool(
         });
       }
 
-      const resolved = sceneStore.resolveSceneAssets(scene);
+      const resolved = await sceneStore.resolveSceneAssetsAsync(scene);
       if (resolved.missing.length > 0) {
         return validateResult({
           isError: true,
@@ -816,7 +905,7 @@ export async function executeTool(
         args.aspectRatio === '9:16' || args.aspectRatio === '1:1' ? args.aspectRatio : '16:9';
       const fps = Number(args.fps) || 30;
 
-      const scene = sceneStore.getScene(sceneId);
+      const scene = await sceneStore.getSceneAsync(sceneId);
       if (!scene) {
         return validateResult({
           isError: true,
@@ -829,7 +918,7 @@ export async function executeTool(
         });
       }
 
-      const resolved = sceneStore.resolveSceneAssets(scene);
+      const resolved = await sceneStore.resolveSceneAssetsAsync(scene);
       if (resolved.missing.length > 0) {
         return validateResult({
           isError: true,
@@ -973,19 +1062,65 @@ export async function executeTool(
 
     case 'list_scene_assets': {
       const catalog = sceneStore.getAssetCatalog();
-      const importedAssets = assetStore.getAllAssets(false);
+      const importedAssets = await assetStore.getAllAssetsAsync(false);
+      const categories = assetStore.getCategories();
       const uploadPageUrl = `${baseUrl}/?tab=import`;
+
+      const characters = importedAssets.filter((a) => String(a.role).toLowerCase() === 'character');
+      const environments = importedAssets.filter((a) => String(a.role).toLowerCase() === 'environment');
+      const vehicles = importedAssets.filter((a) => String(a.role).toLowerCase() === 'vehicle');
+      const others = importedAssets.filter(
+        (a) => !['character', 'environment', 'vehicle'].includes(String(a.role).toLowerCase())
+      );
+
+      const textSummary = [
+        `Available Three.js Assets & Presets:`,
+        `Upload Assets in Browser: ${uploadPageUrl}`,
+        `Categories (${categories.length}): ${categories.join(', ')}`,
+        `\nCharacters (${characters.length}) — selectable for main + supporting roles & NPC outfit cloning:`,
+        characters.length
+          ? characters
+              .map(
+                (c) =>
+                  `- ${c.id}: ${c.name} [${c.stats.meshCount} meshes, ${c.animations.length} clips: ${c.animations.slice(0, 6).map((a) => a.name).join(', ')}]`
+              )
+              .join('\n')
+          : '- None uploaded yet',
+        `\nEnvironments (${environments.length}) — select to match exact scene geometry, lighting & props:`,
+        environments.length
+          ? environments
+              .map(
+                (e) =>
+                  `- ${e.id}: ${e.name} [${e.stats.meshCount} meshes, ${e.stats.lightCount} lights, ${e.stats.textureCount} textures, bounds=${JSON.stringify(e.placementHints?.boundsSize || [])}]`
+              )
+              .join('\n')
+          : '- None uploaded yet',
+        `\nVehicles (${vehicles.length}) — plus autoVehicles=true adds environment-matched cars:`,
+        vehicles.length ? vehicles.map((v) => `- ${v.id}: ${v.name} [${v.stats.meshCount} meshes]`).join('\n') : '- None uploaded yet (autoVehicles procedural cars available)',
+        others.length
+          ? `\nOther Custom Category Assets (${others.length}):\n${others.map((o) => `- ${o.id} (${o.role}): ${o.name}`).join('\n')}`
+          : '',
+        `\nLighting Presets:\n${catalog.lightingPresets.map((l) => `- ${l.id}: ${l.name}`).join('\n')}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
       return validateResult({
         isError: false,
         content: [
           {
             type: 'text',
-            text: `Available Three.js Assets & Presets:\n\nUpload HTML Assets in Browser: ${uploadPageUrl}\n(Or pass uploaded HTML text/base64 directly from ChatGPT via import_html_asset)\n\nImported HTML Assets (${importedAssets.length}):\n${importedAssets.length ? importedAssets.map((a) => `- ${a.id} (${a.role}): ${a.name} [${a.stats.meshCount} meshes, ${a.animations.length} animations]`).join('\n') : '- None imported yet'}\n\nProcedural Geometries:\n${catalog.proceduralGeometries.map((g) => `- ${g.id}: ${g.name}`).join('\n')}\n\nLighting Environments:\n${catalog.lightingPresets.map((l) => `- ${l.id}: ${l.name}`).join('\n')}\n\nAudio Presets:\n${catalog.audioPresets.map((a) => `- ${a.id}: ${a.name}`).join('\n')}`,
+            text: textSummary,
           },
         ],
         structuredContent: {
           ...catalog,
+          categories,
           uploadPageUrl,
+          characters,
+          environments,
+          vehicles,
+          others,
           importedAssets,
         },
       });
@@ -993,29 +1128,34 @@ export async function executeTool(
 
     case 'import_html_asset': {
       try {
-        const role =
-          args.role === 'character' || args.role === 'environment' || args.role === 'prop'
-            ? args.role
-            : null;
-        if (!role) {
+        const rawRole = typeof args.role === 'string' ? args.role.trim() : '';
+        if (!rawRole) {
           return validateResult({
             isError: true,
-            content: [{ type: 'text', text: 'Invalid role: must be "character", "environment", or "prop".' }],
+            content: [
+              {
+                type: 'text',
+                text: 'Category/role is required (e.g. "character", "environment", "vehicle", "prop", or any custom category). Ask the user what category this file belongs to if unsure.',
+              },
+            ],
           });
         }
-        const saved = assetStore.importHtmlAsset({
+        const saved = await assetStore.importHtmlAssetAsync({
           html: typeof args.html === 'string' ? args.html : undefined,
           jsCode: typeof args.jsCode === 'string' ? args.jsCode : undefined,
           htmlBase64: typeof args.htmlBase64 === 'string' ? args.htmlBase64 : undefined,
           id: args.id ? String(args.id) : undefined,
           name: args.name ? String(args.name) : undefined,
-          role,
+          role: rawRole,
           sourceFilename: args.sourceFilename ? String(args.sourceFilename) : undefined,
         });
+        const categories = assetStore.getCategories();
         const summary = {
           assetId: saved.id,
           name: saved.name,
           role: saved.role,
+          categoryCreated: Boolean(saved.categoryCreated),
+          categories,
           extractionMode: saved.extractionMode,
           factoryName: saved.factoryName,
           stats: saved.stats,
@@ -1028,7 +1168,7 @@ export async function executeTool(
           content: [
             {
               type: 'text',
-              text: `Imported ${saved.role} asset "${saved.id}" (${saved.stats.meshCount} meshes, ${saved.stats.textureCount} textures, ${saved.animations.length} animation tracks). Pass "${saved.id}" to create_scene (${saved.role === 'character' ? 'characterAsset' : 'environmentAsset'}) and then call render_video.\n\n${JSON.stringify(summary, null, 2)}`,
+              text: `Imported ${saved.role} asset "${saved.id}"${saved.categoryCreated ? ` (created new category "${saved.role}")` : ''} (${saved.stats.meshCount} meshes, ${saved.stats.textureCount} textures, ${saved.animations.length} animation tracks). Saved to database. Call list_scene_assets to review all characters & environments, then create_scene.\n\n${JSON.stringify(summary, null, 2)}`,
             },
           ],
           structuredContent: summary,

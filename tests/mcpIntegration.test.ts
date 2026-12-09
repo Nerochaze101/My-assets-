@@ -62,10 +62,10 @@ async function runTests() {
     try {
       const detail = await fn();
       results.push({ id, name, status: 'PASSED', detail });
-      console.log(`✅ [${id}/20] ${name}: ${detail}`);
+      console.log(`✅ [${id}/23] ${name}: ${detail}`);
     } catch (err: any) {
       results.push({ id, name, status: 'FAILED', detail: err.message || String(err) });
-      console.error(`❌ [${id}/20] ${name}: ${err.stack || err.message || err}`);
+      console.error(`❌ [${id}/23] ${name}: ${err.stack || err.message || err}`);
       throw err;
     }
   }
@@ -73,12 +73,16 @@ async function runTests() {
   let createdSceneId = '';
   let composedSceneId = '';
   let inlineSceneId = '';
+  let realComposedSceneId = '';
   let renderJobIdWebm = '';
   let renderJobIdMp4 = '';
   const testCharId = `test-john-char-${Date.now().toString(36)}`;
   const testEnvId = `test-house-env-${Date.now().toString(36)}`;
   const testB64Id = `test-b64-char-${Date.now().toString(36)}`;
   const testJsId = `test-js-env-${Date.now().toString(36)}`;
+  const realJohnId = `real-john-${Date.now().toString(36)}`;
+  const realHouseId = `real-house-${Date.now().toString(36)}`;
+  const customCatAssetId = `custom-cat-pod-${Date.now().toString(36)}`;
 
   // Connect official MCP Client via StreamableHTTPClientTransport
   const streamableTransport = new StreamableHTTPClientTransport(new URL(`${BASE_URL}/mcp`));
@@ -762,23 +766,156 @@ async function runTests() {
       assert.strictEqual(sc.environmentAsset, 'house-environment');
       return `Auto-imported john-character & house-environment into scene=${inlineSceneId}`;
     });
+
+    // 21. Real user files (~9.54MB John_fa53b27b.html & house_environment_and_tree__7bb4a871.html) upload via REST API
+    await runStep(21, 'Real user files upload (John_fa53b27b.html ~9.54MB & house_environment_and_tree__7bb4a871.html)', async () => {
+      const johnPath = path.resolve(process.cwd(), 'public/assets/aistudio/John_fa53b27b.html');
+      const housePath = path.resolve(process.cwd(), 'public/assets/aistudio/house_environment_and_tree__7bb4a871.html');
+      assert.ok(fs.existsSync(johnPath), 'Real John_fa53b27b.html must exist in workspace');
+      assert.ok(fs.existsSync(housePath), 'Real house_environment_and_tree__7bb4a871.html must exist in workspace');
+
+      const johnHtml = fs.readFileSync(johnPath, 'utf-8');
+      const houseHtml = fs.readFileSync(housePath, 'utf-8');
+
+      const johnRes = await fetch(`${BASE_URL}/api/assets/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: realJohnId,
+          name: 'John Real Character',
+          role: 'character',
+          sourceFilename: 'John_fa53b27b.html',
+          html: johnHtml,
+        }),
+      });
+      assert.strictEqual(johnRes.status, 201, `Real John upload failed: HTTP ${johnRes.status}`);
+      const johnJson = await johnRes.json();
+      assert.ok(johnJson.asset.stats.clipCount >= 200, `Expected 200+ clips on John, got ${johnJson.asset.stats.clipCount}`);
+
+      const houseRes = await fetch(`${BASE_URL}/api/assets/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: realHouseId,
+          name: 'Curved Cottage House & Trees',
+          role: 'environment',
+          sourceFilename: 'house_environment_and_tree__7bb4a871.html',
+          html: houseHtml,
+        }),
+      });
+      assert.strictEqual(houseRes.status, 201, `Real House upload failed: HTTP ${houseRes.status}`);
+      const houseJson = await houseRes.json();
+      assert.ok(houseJson.asset.stats.meshCount >= 500, `Expected 500+ meshes in house env, got ${houseJson.asset.stats.meshCount}`);
+
+      return `Uploaded real John (${(johnHtml.length / (1024 * 1024)).toFixed(2)}MB, ${johnJson.asset.stats.clipCount} clips) & Curved Cottage (${houseJson.asset.stats.meshCount} meshes, ${houseJson.asset.stats.textureCount} textures)`;
+    });
+
+    // 22. Custom category creation & grouped list_scene_assets check
+    await runStep(22, 'Custom category creation & grouped list_scene_assets metadata', async () => {
+      const customRes = await mcpClient.callTool({
+        name: 'import_html_asset',
+        arguments: {
+          id: customCatAssetId,
+          name: 'Hover Pod',
+          role: 'sci-fi-pod',
+          sourceFilename: 'pod.html',
+          html: environmentHtmlFixture,
+        },
+      });
+      assertChatGptPydanticCompliance('import_html_asset:custom_category', customRes);
+      assert.strictEqual(customRes.isError, false);
+      const sc = customRes.structuredContent as any;
+      assert.strictEqual(sc.role, 'sci-fi-pod');
+      assert.strictEqual(sc.categoryCreated, true);
+      assert.ok(Array.isArray(sc.categories) && sc.categories.includes('sci-fi-pod'));
+
+      const listRes = await mcpClient.callTool({ name: 'list_scene_assets', arguments: {} });
+      const listSc = listRes.structuredContent as any;
+      assert.ok(listSc.categories.includes('sci-fi-pod'));
+      assert.ok(listSc.characters.some((c: any) => c.id === realJohnId));
+      assert.ok(listSc.environments.some((e: any) => e.id === realHouseId));
+      return `Created category "sci-fi-pod" and verified grouped characters & environments`;
+    });
+
+    // 23. Multi-character selection + automatic outfit-varied NPCs + automatic matching cars
+    await runStep(23, 'Real assets + supportingCharacters + varied-outfit NPCs + matching cars', async () => {
+      const createRes = await mcpClient.callTool({
+        name: 'create_scene',
+        arguments: {
+          title: 'Real John + House + NPCs + Matching Car',
+          description: 'Composed scene with real John, Curved Cottage house, supporting char, varied NPCs, and car',
+          duration: 3,
+          environment: 'dawn',
+          characterAsset: realJohnId,
+          environmentAsset: realHouseId,
+          supportingCharacters: [{ assetId: testCharId, label: 'Friend Avatar' }],
+          autoNpcs: 2,
+          autoVehicles: true,
+        },
+      });
+      assertChatGptPydanticCompliance('create_scene:real_multi', createRes);
+      assert.strictEqual(createRes.isError, false);
+      const sc = createRes.structuredContent as any;
+      realComposedSceneId = sc.sceneId;
+      assert.strictEqual(sc.autoNpcs, 2);
+      assert.strictEqual(sc.autoVehicles, true);
+      assert.strictEqual(sc.supportingCharactersCount, 3); // 1 selected + 2 auto NPCs
+
+      const sceneApi = await (await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(realComposedSceneId)}`)).json();
+      assert.strictEqual(sceneApi.missingAssets.length, 0);
+      assert.strictEqual(sceneApi.importedAssets.supportingCharacters.length, 3);
+      assert.ok(
+        sceneApi.scene.objects.some((o: any) => o.geometry?.shape === 'car'),
+        'autoVehicles=true must inject a matching car object into scene.objects'
+      );
+
+      // Verify render_video completes cleanly with composed real assets + NPCs + car
+      const renderRes = await mcpClient.callTool({
+        name: 'render_video',
+        arguments: { sceneId: realComposedSceneId, format: 'mp4', aspectRatio: '16:9', fps: 12 },
+      });
+      assertChatGptPydanticCompliance('render_video:real_multi', renderRes);
+      const jobId = (renderRes.structuredContent as any).jobId;
+      let finalStatus: any;
+      for (let i = 0; i < 90; i++) {
+        const st = await mcpClient.callTool({ name: 'get_render_status', arguments: { jobId } });
+        const stSc = st.structuredContent as any;
+        if (stSc.status === 'completed' || stSc.status === 'failed') {
+          finalStatus = stSc;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      assert.strictEqual(finalStatus?.status, 'completed', `Real composed MP4 failed: ${finalStatus?.error}`);
+      return `Composed real John + Curved Cottage + 3 supporting/NPCs (varied outfits) + auto car -> MP4 (${finalStatus.fileSizeBytes}B)`;
+    });
   } finally {
     await mcpClient.close().catch(() => {});
-    for (const sid of [createdSceneId, composedSceneId, inlineSceneId]) {
+    for (const sid of [createdSceneId, composedSceneId, inlineSceneId, realComposedSceneId]) {
       if (sid) {
         await fetch(`${BASE_URL}/api/scenes/${encodeURIComponent(sid)}`, {
           method: 'DELETE',
         }).catch(() => {});
       }
     }
-    for (const aid of [testCharId, testEnvId, testB64Id, testJsId, 'john-character', 'house-environment']) {
+    for (const aid of [
+      testCharId,
+      testEnvId,
+      testB64Id,
+      testJsId,
+      realJohnId,
+      realHouseId,
+      customCatAssetId,
+      'john-character',
+      'house-environment',
+    ]) {
       await fetch(`${BASE_URL}/api/assets/imported/${encodeURIComponent(aid)}`, {
         method: 'DELETE',
       }).catch(() => {});
     }
   }
 
-  console.log('\n🎉 ALL 20 END-TO-END MCP INTEGRATION TESTS PASSED!');
+  console.log('\n🎉 ALL 23 END-TO-END MCP INTEGRATION TESTS PASSED!');
 }
 
 runTests().catch((err) => {

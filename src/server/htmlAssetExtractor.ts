@@ -6,7 +6,7 @@
 import { createHash } from 'crypto';
 import * as THREE from 'three';
 import type { ImportedAsset, ImportedAssetRole } from '../types/scene.ts';
-import { executeImportedAssetModule } from '../engine/htmlAssetRuntime.ts';
+import { executeImportedAssetModuleAsync } from '../engine/htmlAssetRuntime.ts';
 
 const DANGEROUS_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /\bdocument\.cookie\b/i, label: 'document.cookie' },
@@ -30,6 +30,16 @@ export interface ExtractHtmlAssetInput {
   name?: string;
   role: ImportedAssetRole;
   sourceFilename?: string;
+}
+
+export function normalizeCategoryRole(rawRole: string): ImportedAssetRole {
+  const cleaned = String(rawRole || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'prop';
 }
 
 function slugifyId(raw: string): string {
@@ -82,9 +92,12 @@ function extractInlineScriptsFromHtml(html: string): {
 function stripEsmImportsAndExports(jsCode: string): string {
   let code = jsCode;
 
-  // Strip import statements (single or multi-line)
-  code = code.replace(/^\s*import\s+[\s\S]*?\s+from\s+['"][^'"]+['"]\s*;?\s*$/gm, '');
-  code = code.replace(/^\s*import\s+['"][^'"]+['"]\s*;?\s*$/gm, '');
+  // Strip both multi-line and single-line/minified import declarations (e.g. import * as THREE from "...";import { OrbitControls } from "...";)
+  code = code.replace(
+    /\bimport\s+(?:\*\s+as\s+[A-Za-z_$][\w$]*|\{[^}]*\}|[A-Za-z_$][\w$]*(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?)\s+from\s+['"][^'"]+['"]\s*;?/g,
+    ''
+  );
+  code = code.replace(/\bimport\s+['"][^'"]+['"]\s*;?/g, '');
 
   // Strip export modifiers while keeping function/const/let/class declarations intact
   code = code.replace(/^\s*export\s+default\s+/gm, '');
@@ -94,7 +107,9 @@ function stripEsmImportsAndExports(jsCode: string): string {
   return code.trim();
 }
 
-export function extractAndVerifyHtmlAsset(input: ExtractHtmlAssetInput): ImportedAsset {
+export async function extractAndVerifyHtmlAsset(input: ExtractHtmlAssetInput): Promise<ImportedAsset> {
+  const role = normalizeCategoryRole(input.role);
+
   let rawSource = '';
   if (typeof input.htmlBase64 === 'string' && input.htmlBase64.trim()) {
     rawSource = Buffer.from(input.htmlBase64.trim(), 'base64').toString('utf-8').trim();
@@ -110,14 +125,18 @@ export function extractAndVerifyHtmlAsset(input: ExtractHtmlAssetInput): Importe
     );
   }
 
-  if (/^(?:\/mnt\/data\/|\/tmp\/|file:\/\/|[a-zA-Z]:\\)/i.test(rawSource) && rawSource.length < 512 && !rawSource.includes('\n')) {
+  if (
+    /^(?:\/mnt\/data\/|\/tmp\/|file:\/\/|[a-zA-Z]:\\)/i.test(rawSource) &&
+    rawSource.length < 512 &&
+    !rawSource.includes('\n')
+  ) {
     throw new Error(
       `Asset import failed: Received a local file path ("${rawSource}") instead of file content. Read the uploaded file text and pass its source string via "html" (or "htmlBase64" / "jsCode").`
     );
   }
 
-  if (rawSource.length > 10 * 1024 * 1024) {
-    throw new Error('Asset import failed: HTML/JS source exceeds 10MB maximum limit.');
+  if (rawSource.length > 25 * 1024 * 1024) {
+    throw new Error('Asset import failed: HTML/JS source exceeds 25MB maximum limit.');
   }
 
   let title: string | null = null;
@@ -166,9 +185,9 @@ export function extractAndVerifyHtmlAsset(input: ExtractHtmlAssetInput): Importe
   // Detect factory functions if author exported/defined createJohnCharacter / createHouseEnvironment / createAsset
   let extractionMode: 'exported_factory' | 'html_script_adapter' = 'html_script_adapter';
   let factoryName =
-    input.role === 'character'
+    role === 'character'
       ? 'createJohnCharacter'
-      : input.role === 'environment'
+      : role === 'environment'
         ? 'createHouseEnvironment'
         : 'createAsset';
 
@@ -183,8 +202,8 @@ export function extractAndVerifyHtmlAsset(input: ExtractHtmlAssetInput): Importe
     factoryName = 'createAsset';
   }
 
-  // Real Node.js dry-run execution using actual Three.js to guarantee zero syntax/runtime errors and real geometry
-  const dryRun = executeImportedAssetModule(THREE, scriptModuleCode, {
+  // Real Node.js async/sync dry-run execution using actual Three.js to guarantee zero syntax/runtime errors and real geometry
+  const dryRun = await executeImportedAssetModuleAsync(THREE, scriptModuleCode, {
     factoryName,
   });
 
@@ -193,17 +212,17 @@ export function extractAndVerifyHtmlAsset(input: ExtractHtmlAssetInput): Importe
   const placementHints = { ...dryRun.placementHints };
   dryRun.dispose();
 
-  const sourceFilename = input.sourceFilename || `${input.role}-source.html`;
-  const baseName = input.name || title || sourceFilename.replace(/\.[^.]+$/, '') || `Imported ${input.role}`;
+  const sourceFilename = input.sourceFilename || `${role}-source.html`;
+  const baseName = input.name || title || sourceFilename.replace(/\.[^.]+$/, '') || `Imported ${role}`;
   const requestedId = input.id ? slugifyId(input.id) : slugifyId(baseName);
-  const stableId = requestedId || `asset-${input.role}-${Date.now().toString(36)}`;
+  const stableId = requestedId || `asset-${role}-${Date.now().toString(36)}`;
   const hash = createHash('sha256').update(rawSource).digest('hex').slice(0, 16);
   const now = new Date().toISOString();
 
   return {
     id: stableId,
     name: baseName.slice(0, 120),
-    role: input.role,
+    role,
     sourceFilename,
     sourceHtmlHash: hash,
     sourceSizeBytes: Buffer.byteLength(rawSource, 'utf8'),

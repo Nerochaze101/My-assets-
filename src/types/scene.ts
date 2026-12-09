@@ -68,7 +68,7 @@ export interface AudioSpec {
   description?: string;
 }
 
-export type ImportedAssetRole = 'character' | 'environment' | 'prop';
+export type ImportedAssetRole = 'character' | 'environment' | 'vehicle' | 'prop' | string;
 
 export interface ImportedAssetAnimation {
   name: string;
@@ -113,6 +113,18 @@ export interface CharacterPlacement {
   alignToFloor?: boolean;
 }
 
+export interface SupportingCharacterSpec {
+  assetId: string;
+  label?: string;
+  placement?: CharacterPlacement;
+  animationClip?: string;
+  isNpc?: boolean;
+  outfitVariant?: number;
+  shirtColor?: string;
+  pantsColor?: string;
+  hairColor?: string;
+}
+
 export interface SceneSpec {
   id: string;
   title: string;
@@ -123,6 +135,10 @@ export interface SceneSpec {
   characterAsset?: string;
   environmentAsset?: string;
   characterPlacement?: CharacterPlacement;
+  supportingCharacters?: SupportingCharacterSpec[];
+  autoNpcs?: number;
+  autoVehicles?: boolean;
+  vehicleAssets?: string[];
   animationClip?: string;
   background: {
     color: string;

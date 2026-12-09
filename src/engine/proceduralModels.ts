@@ -499,6 +499,101 @@ export function buildRainParticles(count = 1500): THREE.Points {
 }
 
 /**
+ * Builds a stylized 3D vehicle (sedan / coupe / cyberpunk cruiser) matching the active scene style
+ */
+export function buildCompositeCar(color = '#2563eb', emissive = '#38bdf8'): THREE.Group {
+  const carGroup = new THREE.Group();
+  carGroup.name = 'composite_car';
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.28,
+    metalness: 0.72,
+  });
+  const cabinMat = new THREE.MeshStandardMaterial({
+    color: '#0f172a',
+    roughness: 0.12,
+    metalness: 0.9,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({
+    color: '#18181b',
+    roughness: 0.85,
+    metalness: 0.1,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: '#cbd5e1',
+    roughness: 0.25,
+    metalness: 0.9,
+  });
+  const headlightMat = new THREE.MeshStandardMaterial({
+    color: '#fffbeb',
+    emissive: '#fde68a',
+    emissiveIntensity: 1.6,
+    roughness: 0.2,
+  });
+  const taillightMat = new THREE.MeshStandardMaterial({
+    color: '#dc2626',
+    emissive: emissive === '#38bdf8' ? '#ef4444' : emissive,
+    emissiveIntensity: 1.3,
+    roughness: 0.2,
+  });
+
+  // Lower chassis
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.56, 4.1), bodyMat);
+  chassis.position.set(0, 0.52, 0);
+  chassis.castShadow = true;
+  chassis.receiveShadow = true;
+  carGroup.add(chassis);
+
+  // Upper cabin / greenhouse
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.48, 2.05), cabinMat);
+  cabin.position.set(0, 1.0, -0.15);
+  cabin.castShadow = true;
+  carGroup.add(cabin);
+
+  // Roof cap matching body color
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.08, 1.85), bodyMat);
+  roof.position.set(0, 1.24, -0.15);
+  roof.castShadow = true;
+  carGroup.add(roof);
+
+  // Headlights & Taillights
+  [-0.64, 0.64].forEach((x) => {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), headlightMat);
+    hl.position.set(x, 0.58, 2.06);
+    carGroup.add(hl);
+
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.08), taillightMat);
+    tl.position.set(x, 0.58, -2.06);
+    carGroup.add(tl);
+  });
+
+  // 4 Wheels + Rims
+  const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 20);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.21, 0.21, 0.28, 12);
+  rimGeo.rotateZ(Math.PI / 2);
+
+  [
+    [-0.92, 0.36, 1.28],
+    [0.92, 0.36, 1.28],
+    [-0.92, 0.36, -1.28],
+    [0.92, 0.36, -1.28],
+  ].forEach(([wx, wy, wz]) => {
+    const tire = new THREE.Mesh(wheelGeo, tireMat);
+    tire.position.set(wx, wy, wz);
+    tire.castShadow = true;
+    carGroup.add(tire);
+
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.position.set(wx, wy, wz);
+    carGroup.add(rim);
+  });
+
+  return carGroup;
+}
+
+/**
  * Universal procedural model dispatcher
  */
 export function createObjectFromSpec(spec: ObjectSpec): THREE.Object3D {
@@ -516,6 +611,8 @@ export function createObjectFromSpec(spec: ObjectSpec): THREE.Object3D {
     obj = buildCompositeNightstand();
   } else if (shape === 'lamp') {
     obj = buildCompositeLamp();
+  } else if (shape === 'car') {
+    obj = buildCompositeCar(spec.material?.color || '#2563eb', spec.material?.emissive || '#ef4444');
   } else if (spec.type === 'particles') {
     obj = buildRainParticles(1200);
   } else {
