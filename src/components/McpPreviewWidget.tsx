@@ -28,6 +28,8 @@ import {
 import type { SceneSpec } from '../types/scene';
 import { SceneEngine, SceneEngineStats, type ImportedAssetsBundle } from '../engine/SceneEngine';
 import { normalizeSceneSpec } from '../engine/sceneNormalization';
+import { LiveInspectionEngine } from '../engine/LiveInspectionEngine';
+import { LiveInspectionOverlay } from './LiveInspectionOverlay';
 import { videoRecorder, VideoRecordingResult } from '../services/videoRecorder';
 import { audioSynthesizer } from '../engine/audioSynthesizer';
 
@@ -119,6 +121,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
     }
 
     engineRef.current = engine;
+    const liveInspector = new LiveInspectionEngine(engine, normalizedScene.id, containerRef.current, 'balanced');
 
     // Listen for postMessage from parent iframe (ChatGPT host)
     const handleParentMessage = (event: MessageEvent) => {
@@ -212,6 +215,7 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
     return () => {
       window.removeEventListener('message', handleParentMessage);
       if (eventSource) eventSource.close();
+      liveInspector.dispose();
       engine.dispose();
       engineRef.current = null;
     };
@@ -405,6 +409,13 @@ export const McpPreviewWidget: React.FC<McpPreviewWidgetProps> = ({
       <div
         ref={containerRef}
         className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing touch-none"
+      />
+
+      <LiveInspectionOverlay
+        scene={normalizedScene}
+        currentTime={currentTime}
+        isPlaying={isPlaying}
+        onSeek={(t) => engineRef.current?.seek(t)}
       />
 
       {/* Top Header HUD (Minimal & sleek, zero center occlusion) */}

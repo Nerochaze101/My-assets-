@@ -23,6 +23,7 @@ import { sceneStore } from './src/server/sceneStore.ts';
 import { assetStore } from './src/server/assetStore.ts';
 import { startServerVideoRender, checkFfmpegCapabilities } from './src/server/videoRenderer.ts';
 import { validateAndSanitizeSceneSpec } from './src/sandbox/sandboxSecurity.ts';
+import { liveInspectionStore } from './src/server/liveInspectionStore.ts';
 
 function escapeHtml(str: string): string {
   return str
@@ -1178,6 +1179,37 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  app.get('/api/scenes/:id/live-state', (req: Request, res: Response) => {
+    const state = liveInspectionStore.getState(req.params.id);
+    res.json(state);
+  });
+
+  app.post('/api/scenes/:id/live-telemetry', (req: Request, res: Response) => {
+    const { timestamp, frameNumber, dataUrl, isPlaying, currentTime, duration, fps, profile, status } = req.body;
+    if (dataUrl) {
+      liveInspectionStore.pushFrame(req.params.id, timestamp || 0, frameNumber || 0, dataUrl);
+    }
+    liveInspectionStore.updateState(req.params.id, {
+      isPlaying,
+      currentTime,
+      duration,
+      fps,
+      profile,
+      status: status || 'Monitoring',
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/scenes/:id/live-profile', (req: Request, res: Response) => {
+    const { profile, enabled } = req.body;
+    const state = liveInspectionStore.updateState(req.params.id, {
+      profile,
+      isMonitoring: enabled,
+      status: enabled ? 'Monitoring' : 'Monitoring Paused',
+    });
+    res.json(state);
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 ChatGPT Three.js Preview MCP Server listening on http://0.0.0.0:${PORT}`);

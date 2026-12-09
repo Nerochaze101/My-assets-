@@ -399,15 +399,15 @@ async function runAllTests() {
   await runTest('14. Preview iframe HTML template includes SEP-1865 handshake and error handling', () => {
     // 1. Create a test scene so getPreviewResource resolves
     const testScene = sceneStore.createScene({
-      id: 'test-preview-scene',
+      id: 'test-preview-scene-uniq',
       title: 'Iframe Preview Scene',
     });
-    assert.strictEqual(testScene.id, 'test-preview-scene');
+    assert.strictEqual(testScene.id, 'test-preview-scene-uniq');
 
-    const previewResource = sceneStore.getPreviewResource('test-preview-scene', 'http://127.0.0.1:3000');
+    const previewResource = sceneStore.getPreviewResource('test-preview-scene-uniq', 'http://127.0.0.1:3000');
     assert.ok(previewResource);
-    assert.strictEqual(previewResource.uri, 'threejs://scene/test-preview-scene');
-    assert.ok(previewResource.metadata.interactiveUrl.includes('/preview/test-preview-scene?mcp=true'));
+    assert.strictEqual(previewResource.uri, 'threejs://scene/test-preview-scene-uniq');
+    assert.ok(previewResource.metadata.interactiveUrl.includes('/preview/test-preview-scene-uniq?mcp=true'));
 
     // 2. Verify universal MCP UI template contains handshake and error handling
     const uiTemplate = sceneStore.getUiTemplateHtml('http://127.0.0.1:3000');
