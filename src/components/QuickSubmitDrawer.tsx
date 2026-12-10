@@ -103,6 +103,7 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>('16:9');
   const [updateExisting, setUpdateExisting] = useState<boolean>(false);
   const [assets, setAssets] = useState<PendingAssetFile[]>([]);
+  const [selectedSceneFile, setSelectedSceneFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,6 +117,7 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
       const html = await file.text();
       if (!html.trim()) throw new Error('The selected HTML file is empty.');
       setCode(html);
+      setSelectedSceneFile(file);
       setTitle(file.name.replace(/\\.(html?|HTML?)$/i, '') || 'Imported HTML Scene');
       setUpdateExisting(false);
     } catch (err: any) {
@@ -154,12 +156,21 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
     setSubmitting(true);
     try {
       const useUpdate = Boolean(updateExisting && activePreviewId);
-      const url = useUpdate
-        ? `/api/previews/${encodeURIComponent(activePreviewId!)}`
-        : '/api/previews';
+      const rawHtml = Boolean(selectedSceneFile && selectedSceneFile.name.match(/\\.html?$/i));
+      const url = rawHtml
+        ? (useUpdate ? `/api/previews/${encodeURIComponent(activePreviewId!)}/upload-html` : '/api/previews/upload-html')
+        : (useUpdate ? `/api/previews/${encodeURIComponent(activePreviewId!)}` : '/api/previews');
       const method = useUpdate ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await fetch(url, rawHtml ? {
+        method,
+        headers: {
+          'Content-Type': selectedSceneFile!.type || 'text/html',
+          'X-Scene-Title': title.trim() || selectedSceneFile!.name,
+          'X-Scene-Aspect-Ratio': aspectRatio,
+        },
+        body: selectedSceneFile!,
+      } : {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -254,7 +265,7 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
             </label>
             <textarea
               value={code}
-              onChange={(e) => setCode(e.target.value)}
+              onChange={(e) => { setCode(e.target.value); setSelectedSceneFile(null); }}
               rows={12}
               spellCheck={false}
               className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-[#242c3f] font-mono text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
