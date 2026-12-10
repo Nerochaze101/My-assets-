@@ -29,9 +29,9 @@ const VIDEOS_DIR = path.resolve(DATA_DIR, 'videos');
 const PREVIEWS_FILE = path.resolve(DATA_DIR, 'preview-sessions.json');
 const SAVED_SCENES_FILE = path.resolve(DATA_DIR, 'saved-scenes.json');
 
-const MAX_CODE_BYTES = 10 * 1024 * 1024; // 10 MB
-const MAX_ASSET_BYTES = 25 * 1024 * 1024; // 25 MB per file
-const MAX_TOTAL_ASSETS_BYTES = 60 * 1024 * 1024; // 60 MB per scene
+const MAX_CODE_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_ASSET_BYTES = 100 * 1024 * 1024; // 100 MB per file
+const MAX_TOTAL_ASSETS_BYTES = 300 * 1024 * 1024; // 300 MB per scene
 const MAX_PREVIEW_SESSIONS = 80;
 
 const ALLOWED_EXTENSIONS = new Set([
