@@ -48,7 +48,7 @@ const isProd = process.env.NODE_ENV === 'production' || (!isDevCli && fs.existsS
 app.use('/api/videos/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: '100mb' }));
 
 // JSON payload parsing (supports multi-MB base64 GLB/texture assets + HTML/JS scenes)
-app.use(express.json({ limit: '75mb' }));
+app.use(express.json({ limit: '512mb' }));
 
 // CORS + iframe embedding headers (needed so sandboxed null-origin iframes can fetch assets & ESM modules)
 app.use((req, res, next) => {
