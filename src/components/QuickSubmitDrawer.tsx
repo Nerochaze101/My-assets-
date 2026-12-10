@@ -149,12 +149,12 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
   const handleMixedFilesSelected = async (fileList: FileList | null) => {
     if (!fileList) return;
     const selected = Array.from(fileList);
-    const htmlFiles = selected.filter((file) => /\\.html?$/i.test(file.name));
+    const htmlFiles = selected.filter((file) => /\.html?$/i.test(file.name));
     if (htmlFiles.length > 1) {
       setError('Choose one HTML scene at a time. Supporting assets can be selected alongside it.');
       return;
     }
-    const supporting = selected.filter((file) => !/\\.html?$/i.test(file.name));
+    const supporting = selected.filter((file) => !/\.html?$/i.test(file.name));
     if (htmlFiles[0]) await handleSceneHtmlSelected(htmlFiles);
     if (supporting.length) await handleFilesSelected(supporting as any);
   };
