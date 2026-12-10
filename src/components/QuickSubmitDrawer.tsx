@@ -293,11 +293,12 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
               </label>
               <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1a2030] hover:bg-[#232b40] border border-[#2a3349] text-xs text-slate-200 cursor-pointer">
                 <Upload className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Add Files</span>
+                <span>Add Files (HTML supported)</span>
                 <input
                   type="file"
                   multiple
-                  onChange={(e) => handleFilesSelected(e.target.files)}
+                  accept=".html,.htm,text/html,.glb,.gltf,.bin,.png,.jpg,.jpeg,.webp,.gif,.svg,.hdr,.exr,.mp3,.wav,.ogg,.m4a,.aac,.js,.mjs,.json,.mtl,.obj,.fbx,.mp4"
+                  onChange={(e) => { void handleMixedFilesSelected(e.target.files); e.currentTarget.value = ''; }}
                   className="hidden"
                 />
               </label>
