@@ -99,6 +99,7 @@ async function runAcceptanceTests() {
     const toolNames: string[] = toolsList.tools.map((t: any) => t.name);
     const expectedTools = [
       'preview_threejs_scene',
+      'preview_threejs_scene_from_url',
       'update_threejs_preview',
       'save_threejs_scene',
       'list_saved_scenes',
@@ -117,6 +118,25 @@ async function runAcceptanceTests() {
     assert.equal(vendorThreeRes.status, 200, 'three.module.js must be served from /vendor/three/');
     const vendorGltfRes = await fetch(`${BASE_URL}/vendor/three/addons/loaders/GLTFLoader.js`);
     assert.equal(vendorGltfRes.status, 200, 'GLTFLoader.js must be served from /vendor/three/addons/');
+
+    console.log('2. Testing URL-based import for large standalone HTML without inline MCP payload...'); 
+    const urlImportRes = await rpc('tools/call', {
+      name: 'preview_threejs_scene_from_url',
+      arguments: {
+        title: 'Large HTML URL Import Acceptance',
+        sourceUrl: 'https://raw.githubusercontent.com/Nerochaze101/My-assets-/main/public/assets/aistudio/John_fa53b27b.html',
+        aspectRatio: '9:16',
+      },
+    });
+    assert.equal(urlImportRes.isError, false);
+    const urlImport = urlImportRes.structuredContent;
+    assert.ok(urlImport.previewId);
+    assert.ok(urlImport.sourceBytes > 9 * 1024 * 1024, 'Large HTML must be fetched and retained above 9 MiB');
+    const urlImportSandbox = await fetch(`${BASE_URL}/api/previews/${encodeURIComponent(urlImport.previewId)}/sandbox`);
+    assert.equal(urlImportSandbox.status, 200, 'Fetched large HTML must be previewable');
+    const urlImportSandboxText = await urlImportSandbox.text();
+    assert.ok(urlImportSandboxText.includes('META_GZ'), 'Imported HTML content must remain in preview sandbox');
+    assert.equal(urlImport.isPermanentSavedScene, false, 'URL import remains a temporary preview');
 
     console.log('2. Testing preview_threejs_scene with ChatGPT-authored Three.js code + binary hero.glb...');
     const heroGlbBuffer = buildMinimalValidGlb();
