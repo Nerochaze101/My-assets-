@@ -156,7 +156,7 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
     setSubmitting(true);
     try {
       const useUpdate = Boolean(updateExisting && activePreviewId);
-      const rawHtml = Boolean(selectedSceneFile && selectedSceneFile.name.match(/\\.html?$/i));
+      const rawHtml = Boolean(selectedSceneFile && selectedSceneFile.name.match(/\.html?$/i));
       const url = rawHtml
         ? (useUpdate ? `/api/previews/${encodeURIComponent(activePreviewId!)}/upload-html` : '/api/previews/upload-html')
         : (useUpdate ? `/api/previews/${encodeURIComponent(activePreviewId!)}` : '/api/previews');
