@@ -29,7 +29,7 @@ RESPONSIBILITY BOUNDARY:
 - This MCP strictly previews the actual Three.js HTML or JavaScript code and supporting files supplied by you, lets the user save approved numbered scenes ("Scene 1", "Scene 2", ...), and exports downloadable HTML, source code, ZIP packages, and recorded video.
 
 WORKFLOW:
-1. When the user uploads .glb/.gltf models, textures, or audio to ChatGPT, read those files and pass them in \`assets\` (with \`filename\`, \`mimeType\`, and \`dataBase64\` or HTTPS \`url\`) alongside your complete Three.js scene code in \`preview_threejs_scene\`.
+1. For standalone HTML files too large for inline MCP payloads, use `preview_threejs_scene_from_url` with a public raw.githubusercontent.com HTTPS URL; it fetches the original full HTML server-side (up to 30 MiB) without rewriting it. For ordinary scene code and supporting assets, when the user uploads .glb/.gltf models, textures, or audio to ChatGPT, read those files and pass them in \`assets\` (with \`filename\`, \`mimeType\`, and \`dataBase64\` or HTTPS \`url\`) alongside your complete Three.js scene code in \`preview_threejs_scene\`.
 2. Call \`preview_threejs_scene\` to open a temporary preview session (\`previewId\`). Revisions never become permanent saved scenes automatically.
 3. When the user asks for changes, modify your Three.js code/assets and call \`update_threejs_preview\` with the \`previewId\`. Earlier saved scenes remain untouched.
 4. When the user approves the scene (either clicking Save Scene in the UI or asking you to save), call \`save_threejs_scene\` to create an immutable numbered snapshot (Scene 1, Scene 2, ...).
