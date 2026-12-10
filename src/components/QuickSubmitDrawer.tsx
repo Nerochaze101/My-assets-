@@ -108,6 +108,21 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
 
   if (!open) return null;
 
+  const handleSceneHtmlSelected = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const html = await file.text();
+      if (!html.trim()) throw new Error('The selected HTML file is empty.');
+      setCode(html);
+      setTitle(file.name.replace(/\\.(html?|HTML?)$/i, '') || 'Imported HTML Scene');
+      setUpdateExisting(false);
+    } catch (err: any) {
+      setError(err?.message || `Could not read ${file.name}.`);
+    }
+  };
+
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList) return;
     setError(null);
@@ -222,9 +237,20 @@ export const QuickSubmitDrawer: React.FC<QuickSubmitDrawerProps> = ({
             </label>
           )}
 
+          <div className="rounded-lg border border-cyan-500/25 bg-cyan-950/20 p-3 space-y-2">
+            <label className="block text-xs font-medium text-slate-200">Upload a complete scene file (.html / .htm)</label>
+            <input
+              type="file"
+              accept=".html,.htm,text/html"
+              onChange={(e) => handleSceneHtmlSelected(e.target.files)}
+              className="block w-full text-xs text-slate-300 file:mr-3 file:px-3 file:py-1.5 file:rounded-md file:border-0 file:bg-cyan-500 file:text-slate-950 file:font-semibold"
+            />
+            <p className="text-[11px] text-slate-400">The HTML source will be loaded into the editor below and submitted as the actual scene, not as a supporting asset.</p>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">
-              Three.js HTML or JavaScript Code
+              Three.js HTML or JavaScript Code (editable)
             </label>
             <textarea
               value={code}
