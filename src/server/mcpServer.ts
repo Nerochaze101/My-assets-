@@ -105,6 +105,19 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'preview_threejs_scene_from_url',
+    description: 'Fetches a complete standalone HTML scene from a trusted raw GitHub URL and opens it as an NCH preview. Use this for large HTML files that exceed MCP inline payload limits; the original source is preserved byte-for-byte as UTF-8.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Preview title' },
+        sourceUrl: { type: 'string', description: 'HTTPS raw.githubusercontent.com URL to a standalone HTML document in a public repository' },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'], default: '16:9' },
+      },
+      required: ['sourceUrl'],
+    },
+  },
+  {
     name: 'update_threejs_preview',
     description:
       'Updates an existing temporary preview session with revised Three.js code and/or supporting assets without overwriting any previously saved scene snapshot.',
@@ -550,6 +563,49 @@ export async function executeTool(
           'openai/outputTemplate': UI_TEMPLATE_URI,
           'openai/widgetAccessible': true,
         },
+      });
+    }
+
+    case 'preview_threejs_scene_from_url': {
+      const sourceUrl = String(args.sourceUrl || '').trim();
+      let parsedUrl: URL;
+      try { parsedUrl = new URL(sourceUrl); } catch {
+        return validateResult({ isError: true, content: [{ type: 'text', text: 'sourceUrl must be a valid HTTPS raw GitHub URL.' }] });
+      }
+      if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== 'raw.githubusercontent.com' || parsedUrl.username || parsedUrl.password) {
+        return validateResult({ isError: true, content: [{ type: 'text', text: 'Only HTTPS raw.githubusercontent.com source URLs are accepted.' }] });
+      }
+      const response = await fetch(parsedUrl.toString(), { redirect: 'error', signal: AbortSignal.timeout(20000) });
+      if (!response.ok) throw new Error(`Source fetch failed with HTTP ${response.status}.`);
+      const contentType = response.headers.get('content-type') || '';
+      const lengthHeader = response.headers.get('content-length');
+      if (lengthHeader && Number(lengthHeader) > 30 * 1024 * 1024) throw new Error('HTML source exceeds the 30 MiB import limit.');
+      const sourceBytes = Buffer.from(await response.arrayBuffer());
+      if (!sourceBytes.length) throw new Error('Fetched HTML source is empty.');
+      if (sourceBytes.length > 30 * 1024 * 1024) throw new Error('HTML source exceeds the 30 MiB import limit.');
+      const code = sourceBytes.toString('utf8');
+      if (!/^\s*(<!doctype\s+html|<html[\s>])/i.test(code) && !/<html[\s>]/i.test(code)) {
+        throw new Error('The fetched source does not appear to be a complete HTML document.');
+      }
+      const session = previewStore.createPreviewSession({
+        title: typeof args.title === 'string' ? args.title : parsedUrl.pathname.split('/').pop() || 'Imported HTML Scene',
+        code,
+        codeFormat: 'html',
+        aspectRatio: args.aspectRatio,
+      });
+      const previewUrl = `${cleanBase}/preview?previewId=${encodeURIComponent(session.previewId)}&mcp=true&rev=${session.revision}`;
+      const structured = {
+        previewId: session.previewId, revision: session.revision, title: session.title,
+        codeFormat: session.codeFormat, aspectRatio: session.aspectRatio, assetsCount: session.assets.length,
+        sourceBytes: sourceBytes.length, sourceUrl: parsedUrl.toString(), previewUrl,
+        sandboxUrl: `${cleanBase}/api/previews/${encodeURIComponent(session.previewId)}/sandbox`,
+        downloadUrls: buildDownloadLinks(cleanBase, session.previewId, false), isPermanentSavedScene: false,
+      };
+      return validateResult({
+        isError: false,
+        content: [{ type: 'text', text: `Fetched ${sourceBytes.length} bytes from trusted raw GitHub source and opened "${session.title}" as preview ${session.previewId}. Source was not minified or rewritten. Preview URL: ${previewUrl}` }],
+        structuredContent: structured,
+        _meta: { ui: { resourceUri: UI_TEMPLATE_URI }, 'openai/outputTemplate': UI_TEMPLATE_URI, 'openai/widgetAccessible': true },
       });
     }
 
