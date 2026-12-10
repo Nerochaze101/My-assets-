@@ -45,10 +45,10 @@ const isDevCli = process.argv.includes('--port') || process.env.NODE_ENV === 'de
 const isProd = process.env.NODE_ENV === 'production' || (!isDevCli && fs.existsSync(distPath));
 
 // Raw binary upload support for browser-captured WebM/MP4 canvas videos
-app.use('/api/videos/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: '100mb' }));
+app.use('/api/videos/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: Infinity }));
 
 // JSON payload parsing (supports multi-MB base64 GLB/texture assets + HTML/JS scenes)
-app.use(express.json({ limit: '512mb' }));
+app.use(express.json({ limit: Infinity }));
 
 // CORS + iframe embedding headers (needed so sandboxed null-origin iframes can fetch assets & ESM modules)
 app.use((req, res, next) => {
