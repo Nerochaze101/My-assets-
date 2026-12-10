@@ -47,6 +47,27 @@ const isProd = process.env.NODE_ENV === 'production' || (!isDevCli && fs.existsS
 // Raw binary upload support for browser-captured WebM/MP4 canvas videos
 app.use('/api/videos/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: Infinity }));
 
+// JSON payload parsing (supports multi-MB base64 GLB/texture assets + HTML/JS scenes)
+app.use(express.json({ limit: Infinity }));
+
+// CORS + iframe embedding headers (needed so sandboxed null-origin iframes can fetch assets & ESM modules)
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Headers', '*');
+  res.header('Access-Control-Expose-Headers', 'Mcp-Session-Id, Content-Type, Content-Disposition, Content-Length, Accept-Ranges');
+  res.header('Cross-Origin-Resource-Policy', 'cross-origin');
+
+  if (req.path.startsWith('/preview')) {
+    res.header('Content-Security-Policy', 'frame-ancestors *;');
+  }
+
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
 // Large standalone HTML uploads bypass JSON/base64 expansion. Raw bytes are decoded once on the server.
 const rawHtmlUpload = express.raw({ type: ['text/html', 'text/plain', 'application/octet-stream'], limit: Infinity });
 function handleRawHtmlPreview(req: Request, res: Response, update: boolean) {
@@ -68,27 +89,6 @@ function handleRawHtmlPreview(req: Request, res: Response, update: boolean) {
 }
 app.post('/api/previews/upload-html', rawHtmlUpload, (req: Request, res: Response) => handleRawHtmlPreview(req, res, false));
 app.put('/api/previews/:previewId/upload-html', rawHtmlUpload, (req: Request, res: Response) => handleRawHtmlPreview(req, res, true));
-
-// JSON payload parsing (supports multi-MB base64 GLB/texture assets + HTML/JS scenes)
-app.use(express.json({ limit: Infinity }));
-
-// CORS + iframe embedding headers (needed so sandboxed null-origin iframes can fetch assets & ESM modules)
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', '*');
-  res.header('Access-Control-Expose-Headers', 'Mcp-Session-Id, Content-Type, Content-Disposition, Content-Length, Accept-Ranges');
-  res.header('Cross-Origin-Resource-Policy', 'cross-origin');
-
-  if (req.path.startsWith('/preview')) {
-    res.header('Content-Security-Policy', 'frame-ancestors *;');
-  }
-
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(200);
-  }
-  next();
-});
 
 // Serve Three.js ESM core & addons hermetically so sandboxed scenes render without external CDN failures
 const threeBuildDir = path.resolve(__dirname, 'node_modules/three/build');
