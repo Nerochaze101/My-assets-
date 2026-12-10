@@ -47,6 +47,28 @@ const isProd = process.env.NODE_ENV === 'production' || (!isDevCli && fs.existsS
 // Raw binary upload support for browser-captured WebM/MP4 canvas videos
 app.use('/api/videos/upload', express.raw({ type: ['video/*', 'application/octet-stream'], limit: Infinity }));
 
+// Large standalone HTML uploads bypass JSON/base64 expansion. Raw bytes are decoded once on the server.
+const rawHtmlUpload = express.raw({ type: ['text/html', 'text/plain', 'application/octet-stream'], limit: Infinity });
+function handleRawHtmlPreview(req: Request, res: Response, update: boolean) {
+  try {
+    const raw = req.body;
+    if (!Buffer.isBuffer(raw) || raw.length === 0) return res.status(400).json({ error: 'Uploaded HTML file is empty.' });
+    const code = raw.toString('utf8');
+    if (!code.trim()) return res.status(400).json({ error: 'Uploaded HTML file is empty or not UTF-8 text.' });
+    const titleHeader = req.header('x-scene-title') || 'Imported HTML Scene';
+    const title = titleHeader.replace(/[<>]/g, '').trim().slice(0, 120) || 'Imported HTML Scene';
+    const aspectRatio = req.header('x-scene-aspect-ratio') || '16:9';
+    const session = update
+      ? previewStore.updatePreviewSession(req.params.previewId, { title, code, codeFormat: 'html', aspectRatio: aspectRatio as any })
+      : previewStore.createPreviewSession({ title, code, codeFormat: 'html', aspectRatio: aspectRatio as any });
+    return res.status(update ? 200 : 201).json({ preview: session });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Could not process uploaded HTML scene.' });
+  }
+}
+app.post('/api/previews/upload-html', rawHtmlUpload, (req: Request, res: Response) => handleRawHtmlPreview(req, res, false));
+app.put('/api/previews/:previewId/upload-html', rawHtmlUpload, (req: Request, res: Response) => handleRawHtmlPreview(req, res, true));
+
 // JSON payload parsing (supports multi-MB base64 GLB/texture assets + HTML/JS scenes)
 app.use(express.json({ limit: Infinity }));
 
